@@ -1,0 +1,23 @@
+// libyaml 0.2.5, vendored for libcamera's YAML configuration parser.
+cc_library_static {
+    name: "libyaml",
+    visibility: ["//vendor:__subpackages__"],
+    host_supported: true,
+    vendor_available: true,
+    srcs: [
+        "src/api.c",
+        "src/dumper.c",
+        "src/emitter.c",
+        "src/loader.c",
+        "src/parser.c",
+        "src/reader.c",
+        "src/scanner.c",
+        "src/writer.c",
+    ],
+    local_include_dirs: ["include"],
+    export_include_dirs: ["include"],
+    cflags: [
+        "-Wno-unused-but-set-variable",
+        "-Wno-unused-variable",
+    ],
+}

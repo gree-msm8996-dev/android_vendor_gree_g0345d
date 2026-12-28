@@ -1,0 +1,20 @@
+# libcamera Android HAL configuration for G0345D (MSM8996).
+# Sony IMX362 rear main camera on CCI0 / i2c-bus 0 address 0x10,
+# Sony IMX268 front camera on CCI0 / i2c-bus 1 address 0x10.
+cameras:
+  "/base/soc@0/cci@a0c000/i2c-bus@0/camera@10":
+    camera_id: 0
+    location: back
+    rotation: 270
+    focal_length: 4.288
+    f_number: 1.8
+    sensor_width_mm: 5.64
+    sensor_height_mm: 4.23
+  "/base/soc@0/cci@a0c000/i2c-bus@1/camera@10":
+    camera_id: 1
+    location: front
+    rotation: 270
+    focal_length: 3.14
+    f_number: 2.0
+    sensor_width_mm: 3.91
+    sensor_height_mm: 2.79
