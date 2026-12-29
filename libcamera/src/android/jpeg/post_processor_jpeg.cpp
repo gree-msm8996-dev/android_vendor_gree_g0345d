@@ -134,18 +134,13 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 
 	uint32_t requestedOrientation = ret ? *entry.data.i32 : 0;
 	uint32_t jpegOrientation = requestedOrientation;
-	if (cameraDevice_->orientation() == 270) {
-		/*
-		 * CameraX computes the JPEG rotation as (90 + targetRotation)
-		 * against our sensor orientation 270, which is 180 degrees off
-		 * in portrait (90 instead of 270).  Swap the two odd quadrants
-		 * so the encoded EXIF orientation matches the preview.
-		 */
-		if (requestedOrientation == 90)
-			jpegOrientation = 270;
-		else if (requestedOrientation == 270)
-			jpegOrientation = 90;
-	}
+	/*
+	 * Report/encode the orientation exactly as requested by the camera
+	 * client.  The IMX362 raw stream needs 270 degrees clockwise (EXIF
+	 * orientation 8) for upright portrait capture; CameraX already
+	 * computes 270 from ANDROID_SENSOR_ORIENTATION, so swapping it to 90
+	 * made saved photos upside down.
+	 */
 	LOG(JPEG, Info) << "JPEG orientation requested " << requestedOrientation
 			<< " adjusted " << jpegOrientation
 			<< " sensor " << cameraDevice_->orientation();
