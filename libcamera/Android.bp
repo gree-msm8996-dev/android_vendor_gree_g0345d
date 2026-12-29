@@ -568,6 +568,7 @@ cc_library_shared {
         // software ISP
         "src/libcamera/software_isp/debayer.cpp",
         "src/libcamera/software_isp/debayer_cpu.cpp",
+        "src/libcamera/software_isp/debayer_egl.cpp",
         "src/libcamera/software_isp/software_isp.cpp",
         "src/libcamera/software_isp/swstats_cpu.cpp",
     ],
@@ -766,6 +767,8 @@ prebuilt_etc {
         "src/ipa/simple/data/gc02m1.yaml",
         "src/ipa/simple/data/ov08a10.yaml",
         "src/ipa/simple/data/ov48b2q.yaml",
+        "src/ipa/simple/data/imx268.yaml",
+        "src/ipa/simple/data/imx362.yaml",
     ],
     sub_dir: "camera/libcamera/ipa/simple",
 }
