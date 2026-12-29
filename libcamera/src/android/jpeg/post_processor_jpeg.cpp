@@ -53,7 +53,7 @@ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 
 	streamSize_ = inCfg.size;
 
-	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
+	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat, inCfg.stride);
 
 #if defined(OS_CHROMEOS)
 	encoder_ = std::make_unique<EncoderJea>();

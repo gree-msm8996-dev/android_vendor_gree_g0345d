@@ -48,7 +48,9 @@ const std::vector<Size> camera3Resolutions = {
 	{ 1280, 720 },
 	{ 1280, 960 },
 	{ 1600, 1200 },
-	{ 1920, 1080 }
+	{ 1920, 1080 },
+	{ 2560, 1440 },
+	{ 3840, 2160 }
 };
 
 /*
@@ -700,7 +702,7 @@ int CameraCapabilities::initializeStreamConfigurations()
 			 * control to be specified for each Request. Defer this
 			 * to the in-development configuration API rework.
 			 */
-			int64_t minFrameDurationCap = 1e9 / 30.0;
+			int64_t minFrameDurationCap = 1e9 / 60.0;
 			if (minFrameDuration < minFrameDurationCap) {
 				float tolerance =
 					(minFrameDurationCap - minFrameDuration) * 100.0 / minFrameDurationCap;
@@ -1343,6 +1345,11 @@ int CameraCapabilities::initializeStaticMetadata()
 	std::vector<uint8_t> opticalStabilizations = {
 		ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF,
 	};
+	if (camera_->controls().find(controls::LensPosition.id()) !=
+	    camera_->controls().end()) {
+		opticalStabilizations.push_back(
+			ANDROID_LENS_OPTICAL_STABILIZATION_MODE_ON);
+	}
 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
 				  opticalStabilizations);
 
@@ -1460,9 +1467,17 @@ int CameraCapabilities::initializeStaticMetadata()
 	 * smaller than 10^9 / minFps.
 	 */
 	int32_t minFps = std::ceil(1e9 / maxFrameDuration_);
-	int32_t availableAeFpsTarget[] = {
-		minFps, maxYUVFps, maxYUVFps, maxYUVFps,
-	};
+	std::vector<int32_t> availableAeFpsTarget;
+	if (maxYUVFps >= 50) {
+		availableAeFpsTarget = {
+			minFps, 30, 30, 30,
+			minFps, maxYUVFps, maxYUVFps, maxYUVFps,
+		};
+	} else {
+		availableAeFpsTarget = {
+			minFps, maxYUVFps, maxYUVFps, maxYUVFps,
+		};
+	}
 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES,
 				  availableAeFpsTarget);
 
@@ -1666,7 +1681,11 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
 	float lensAperture = fNumber_ > 0.0f ? fNumber_ : 1.0f;
 	requestTemplate->addEntry(ANDROID_LENS_APERTURE, lensAperture);
 
-	uint8_t opticalStabilization = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
+	uint8_t opticalStabilization =
+		(camera_->controls().find(controls::LensPosition.id()) !=
+		 camera_->controls().end())
+			? ANDROID_LENS_OPTICAL_STABILIZATION_MODE_ON
+			: ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
 	requestTemplate->addEntry(ANDROID_LENS_OPTICAL_STABILIZATION_MODE,
 				  opticalStabilization);
 

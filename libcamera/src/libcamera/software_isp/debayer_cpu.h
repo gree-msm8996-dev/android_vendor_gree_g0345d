@@ -11,8 +11,11 @@
 
 #pragma once
 
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <stdint.h>
+#include <thread>
 #include <vector>
 
 #include <libcamera/base/object.h>
@@ -21,6 +24,7 @@
 #include "libcamera/internal/global_configuration.h"
 
 #include "debayer.h"
+#include "debayer_egl.h"
 #include "swstats_cpu.h"
 
 namespace libcamera {
@@ -143,14 +147,37 @@ private:
 			      unsigned int outCol) const;
 	void lscScaleLine(uint8_t *dst, const uint8_t *src, int rowOff);
 
+	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
+	static constexpr unsigned int kMaxLineBuffers = 5;
+	static constexpr unsigned int kNumBands = 4;
+
+	struct WorkerScratch {
+		std::vector<uint8_t> lineBuffers[kMaxLineBuffers];
+		std::vector<uint8_t> yuvLines[2];
+		std::vector<float> lscNodeV[3];
+		std::vector<uint16_t> lscBlockGains[3];
+		unsigned int lineBufferIndex = 0;
+	};
+
+	void ensureWorkerPool();
+	void stopWorkerPool();
+	void workerLoop(unsigned int workerIdx);
+	void setupInputMemcpyBand(WorkerScratch &ws, const uint8_t *linePointers[]) const;
+	void memcpyNextLineBand(WorkerScratch &ws, const uint8_t *linePointers[]) const;
+	void lscComputeRowGainsBand(WorkerScratch &ws, int rowOff) const;
+	void lscScaleLineBand(WorkerScratch &ws, uint8_t *dst, const uint8_t *src, int rowOff) const;
+	void debayerLineBand(WorkerScratch &ws, debayerFn fn, uint8_t *dst,
+			     const uint8_t *src[], unsigned int y);
+	void yuvConvertLineBand(WorkerScratch &ws, const uint8_t *rgb, unsigned int y);
+	void process2Band(unsigned int bandIdx, const uint8_t *baseSrc,
+			  uint8_t *baseDst, unsigned int yStart, unsigned int yEnd);
+
 	void debayerLine(debayerFn fn, uint8_t *dst, const uint8_t *src[],
 			 unsigned int y);
 	void yuvConvertLine(const uint8_t *rgb, unsigned int y);
 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
 
-	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
-	static constexpr unsigned int kMaxLineBuffers = 5;
 
 	DebayerParams::LookupTable red_;
 	DebayerParams::LookupTable green_;
@@ -200,6 +227,30 @@ private:
 	uint8_t lscCfa_[2][2];                /* (row parity, col parity) -> 0=R 1=G 2=B */
 	bool lscPacked_;
 	bool lscActive_ = false;
+
+	/* Persistent 4-core worker pool (3 worker threads + calling thread). */
+	WorkerScratch bands_[kNumBands];
+	std::thread workers_[kNumBands - 1];
+	std::mutex poolMutex_;
+	std::condition_variable poolCv_;
+	std::condition_variable poolDoneCv_;
+	bool poolStarted_ = false;
+	bool poolStop_ = false;
+	uint64_t poolJobSeq_ = 0;
+	unsigned int poolPending_ = 0;
+	const uint8_t *poolSrc_ = nullptr;
+	uint8_t *poolDst_ = nullptr;
+	unsigned int poolBandStart_[kNumBands] = {};
+	unsigned int poolBandEnd_[kNumBands] = {};
+	unsigned int perfCount_ = 0;
+	int64_t perfTimeNs_ = 0;
+	DebayerEGL egl_;
+	unsigned int eglInW_ = 0;
+	unsigned int eglInH_ = 0;
+	int eglPhaseX_ = 0;
+	int eglPhaseY_ = 0;
+	bool eglCcmEnabled_ = false;
+	bool eglEligible_ = false;
 };
 
 } /* namespace libcamera */

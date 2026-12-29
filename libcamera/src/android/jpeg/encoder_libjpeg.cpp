@@ -101,6 +101,8 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
 
 	nv_ = pixelFormatInfo_->numPlanes() == 2;
 	nvSwap_ = info.nvSwap;
+	srcStride_ = cfg.stride ? cfg.stride
+				: pixelFormatInfo_->stride(cfg.size.width, 0);
 
 	return 0;
 }
@@ -144,9 +146,9 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
 	 */
 	const unsigned int tightCStride =
 		pixelFormatInfo_->stride(compress_.image_width, 1);
-	unsigned int y_stride = planes[0].size() / compress_.image_height;
-	unsigned int c_stride = planes[1].size() /
-				((compress_.image_height + 1) / 2);
+	unsigned int y_stride = srcStride_ >= compress_.image_width
+					? srcStride_ : compress_.image_width;
+	unsigned int c_stride = y_stride;
 
 	unsigned int horzSubSample = 2 * compress_.image_width / tightCStride;
 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
@@ -156,7 +158,9 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
 	unsigned int cr_pos = nvSwap_ ? 0 : 1;
 
 	const unsigned char *src = planes[0].data();
-	const unsigned char *src_c = planes[1].data();
+	const unsigned char *src_c = planes.size() >= 2
+					     ? planes[1].data()
+					     : (src + static_cast<size_t>(y_stride) * compress_.image_height);
 
 	JSAMPROW row_pointer[1];
 	row_pointer[0] = tmprowbuf.data();
@@ -236,7 +240,7 @@ int EncoderLibJpeg::encode(const std::vector<Span<uint8_t>> &src,
 	LOG(JPEG, Debug) << "JPEG Encode Starting:" << compress_.image_width
 			 << "x" << compress_.image_height;
 
-	ASSERT(src.size() == pixelFormatInfo_->numPlanes());
+	ASSERT(src.size() == pixelFormatInfo_->numPlanes() || (nv_ && src.size() == 1));
 
 	if (nv_)
 		compressNV(src);

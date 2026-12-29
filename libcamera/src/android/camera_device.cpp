@@ -6,12 +6,28 @@
  */
 
 #include "camera_device.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#define FRC_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "FullResCap", __VA_ARGS__)
+#define FRC_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "FullResCap", __VA_ARGS__)
+#define AF_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "FastAF", __VA_ARGS__)
+#else
+#define FRC_LOGI(...) do {} while (0)
+#define FRC_LOGE(...) do {} while (0)
+#define AF_LOGI(...) do {} while (0)
+#endif
+#include <libcamera/framebuffer_allocator.h>
+#include <libyuv/scale.h>
+#include "jpeg/post_processor_jpeg.h"
+#include "post_processor.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -700,6 +716,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	 * ensure the required entries are available without further
 	 * reallocation.
 	 */
+	fullResJpegStream_ = nullptr;
+	fullResJpegSize_ = {};
 	streams_.clear();
 	streams_.reserve(stream_list->num_streams);
 
@@ -897,6 +915,17 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 					return -EINVAL;
 				}
 
+				const Size &mappedSize = streamConfigs[index].config.size;
+				if (jpegStream->width > mappedSize.width ||
+				    jpegStream->height > mappedSize.height) {
+					fullResJpegStream_ = jpegStream;
+					fullResJpegSize_ = Size(jpegStream->width,
+								jpegStream->height);
+					LOG(HAL, Info)
+						<< "Enabled on-demand full-res JPEG capture: "
+						<< fullResJpegSize_ << " (preview "
+						<< mappedSize << ")";
+				}
 				LOG(HAL, Info)
 					<< "Android JPEG stream mapped to libcamera stream "
 					<< index << " for MJPEG support";
@@ -992,7 +1021,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		    streamConfigs[i].streams[0].type != CameraStream::Type::Direct)
 			continue;
 
-		const unsigned int stride = utils::alignUp(cfg.size.width, 128);
+		const unsigned int stride = utils::alignUp(cfg.size.width, 64);
 		LOG(HAL, Info) << "Using buffer stride " << stride << " for "
 			       << cfg.toString();
 		cfg.stride = stride;
@@ -1364,6 +1393,272 @@ static void logBufferHandleDiag(const char *where, uint32_t frameNumber,
 	}
 }
 
+bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
+				      camera3_capture_request_t *camera3Request)
+{
+	FRC_LOGI("Start full-res capture %ux%u (frame=%u)", fullResJpegSize_.width, fullResJpegSize_.height, descriptor->frameNumber_);
+
+	/* Acquire owned handles for all output buffers in this request */
+	for (auto &buf : descriptor->buffers_) {
+		buf.ownedBuffer = acquireBufferHandle(*buf.camera3Buffer);
+		if (!buf.ownedBuffer) {
+			LOG(HAL, Error) << "full-res: failed to acquire buffer handle";
+			return false;
+		}
+	}
+
+	/* Preserve focus lens position across temporary reconfigure */
+	float savedLens = 0.0f;
+	bool sendLens = false;
+	{
+		std::lock_guard<std::mutex> lock(afMutex_);
+		savedLens = lensPosition_;
+		sendLens = lensControlAvailable_;
+	}
+
+	/* Stop active preview session (keeps streams_ and config_ intact) */
+	{
+		MutexLocker stateLock(stateMutex_);
+		if (state_ == State::Running)
+			state_ = State::Flushing;
+	}
+	camera_->stop();
+
+	auto restorePreview = [&]() {
+		{
+			std::lock_guard<std::mutex> lock(fullResMutex_);
+			fullResActive_ = false;
+		}
+		if (config_) {
+			int r = camera_->configure(config_.get());
+			if (r) {
+				LOG(HAL, Error) << "full-res: preview reconfigure failed: " << r;
+				MutexLocker stateLock(stateMutex_);
+				state_ = State::Stopped;
+				return;
+			}
+			r = camera_->start();
+			if (r) {
+				LOG(HAL, Error) << "full-res: preview restart failed: " << r;
+				MutexLocker stateLock(stateMutex_);
+				state_ = State::Stopped;
+				return;
+			}
+			MutexLocker stateLock(stateMutex_);
+			state_ = State::Running;
+		}
+	};
+
+	std::unique_ptr<CameraConfiguration> stillCfg =
+		camera_->generateConfiguration({ StreamRole::StillCapture });
+	if (!stillCfg || stillCfg->empty()) {
+		LOG(HAL, Error) << "full-res: generateConfiguration failed";
+		restorePreview();
+		return false;
+	}
+	StreamConfiguration &sc = stillCfg->at(0);
+	sc.size = fullResJpegSize_;
+	sc.pixelFormat = formats::NV12;
+	if (stillCfg->validate() == CameraConfiguration::Invalid) {
+		LOG(HAL, Error) << "full-res: validate failed for " << fullResJpegSize_;
+		restorePreview();
+		return false;
+	}
+	sc.stride = utils::alignUp(sc.size.width, 64);
+
+	FRC_LOGI("Validated stillCfg: %ux%u stride=%u fmt=%s", sc.size.width, sc.size.height, sc.stride, sc.pixelFormat.toString().c_str());
+	if (camera_->configure(stillCfg.get()) != 0) {
+		FRC_LOGE("configure failed for %ux%u", sc.size.width, sc.size.height);
+		restorePreview();
+		return false;
+	}
+
+	Stream *stillStream = sc.stream();
+	auto allocator = std::make_unique<FrameBufferAllocator>(camera_);
+	if (allocator->allocate(stillStream) < 0) {
+		LOG(HAL, Error) << "full-res: buffer allocation failed";
+		restorePreview();
+		return false;
+	}
+	const auto &bufs = allocator->buffers(stillStream);
+	if (bufs.empty()) {
+		LOG(HAL, Error) << "full-res: no buffers allocated";
+		restorePreview();
+		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(fullResMutex_);
+		fullResActive_ = true;
+		fullResGotFrame_ = false;
+		fullResFrameOk_ = false;
+		fullResCapturedBuf_ = nullptr;
+	}
+
+	if (camera_->start() != 0) {
+		LOG(HAL, Error) << "full-res: camera start failed";
+		allocator.reset();
+		restorePreview();
+		return false;
+	}
+
+	/* Capture 2 frames (discard frame 0 for AE/AWB settle, keep frame 1) */
+	std::unique_ptr<Request> shotReq;
+	FrameBuffer *capturedBuf = nullptr;
+	uint64_t sensorTs = 0;
+	const int totalShots = bufs.size() >= 2 ? 4 : 1;
+	for (int shot = 0; shot < totalShots; ++shot) {
+		shotReq = camera_->createRequest(0);
+		if (!shotReq)
+			break;
+		if (sendLens)
+			shotReq->controls().set(controls::LensPosition, savedLens);
+		FrameBuffer *fb = bufs[shot % bufs.size()].get();
+		if (shotReq->addBuffer(stillStream, fb) != 0)
+			break;
+		{
+			std::lock_guard<std::mutex> lock(fullResMutex_);
+			fullResGotFrame_ = false;
+			fullResFrameOk_ = false;
+			fullResCapturedBuf_ = nullptr;
+		}
+		if (camera_->queueRequest(shotReq.get()) != 0)
+			break;
+		std::unique_lock<std::mutex> lock(fullResMutex_);
+		bool ok = fullResCv_.wait_for(lock, std::chrono::milliseconds(6000),
+					      [&]() { return fullResGotFrame_; });
+		if (!ok || !fullResFrameOk_ || !fullResCapturedBuf_) {
+			FRC_LOGE("shot %d failed (timeout=%d ok=%d buf=%p)", shot, !ok, fullResFrameOk_, fullResCapturedBuf_);
+			break;
+		}
+		capturedBuf = fullResCapturedBuf_;
+		FRC_LOGI("shot %d captured OK (planes=%zu)", shot, capturedBuf->planes().size());
+		sensorTs = static_cast<uint64_t>(
+			shotReq->metadata().get(controls::SensorTimestamp).value_or(0));
+	}
+
+	bool encodedOk = false;
+	if (capturedBuf) {
+		/* Ensure valid non-zero monotonic boottime shutter timestamp */
+		if (sensorTs == 0) {
+			struct timespec ts = {};
+			clock_gettime(CLOCK_BOOTTIME, &ts);
+			sensorTs = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
+				   static_cast<uint64_t>(ts.tv_nsec);
+		}
+
+		/* Prepare result metadata from shotReq->metadata() BEFORE shotReq.reset() */
+		const ControlList &shotMeta = shotReq->metadata();
+		descriptor->resultMetadata_ = getResultMetadata(*descriptor, &shotMeta);
+		if (!descriptor->resultMetadata_)
+			descriptor->resultMetadata_ = std::make_unique<CameraMetadata>(0, 0);
+		if (shotMeta.get(controls::SensorTimestamp).value_or(0) !=
+		    static_cast<int64_t>(sensorTs)) {
+			descriptor->resultMetadata_->updateEntry(
+				ANDROID_SENSOR_TIMESTAMP, static_cast<int64_t>(sensorTs));
+		}
+
+		notifyShutter(descriptor->frameNumber_, sensorTs);
+
+		MappedFrameBuffer srcMapped(capturedBuf, MappedFrameBuffer::MapFlag::Read);
+		const unsigned int srcStride = sc.stride ? sc.stride : sc.size.width;
+
+		for (auto &buf : descriptor->buffers_) {
+			/* Wait on any valid acquire fence before CPU/encoder writes */
+			if (buf.fence.isValid()) {
+				struct pollfd pfd = { buf.fence.get(), POLLIN, 0 };
+				poll(&pfd, 1, 3000);
+				buf.fence.reset();
+			}
+			CameraStream *cs = buf.stream;
+			camera3_stream_t *c3s = cs->camera3Stream();
+			if (c3s == fullResJpegStream_) {
+				StreamConfiguration outCfg;
+				outCfg.size = sc.size;
+				outCfg.pixelFormat = formats::MJPEG;
+				PostProcessorJpeg pp(this);
+				if (pp.configure(sc, outCfg) != 0) {
+					buf.status = Camera3RequestDescriptor::Status::Error;
+					continue;
+				}
+				buf.dstBuffer = std::make_unique<CameraBuffer>(
+					buf.ownedBuffer.get(), formats::MJPEG,
+					Size(c3s->width, c3s->height),
+					PROT_READ | PROT_WRITE);
+				if (!buf.dstBuffer || !buf.dstBuffer->isValid()) {
+					buf.status = Camera3RequestDescriptor::Status::Error;
+					continue;
+				}
+				buf.srcBuffer = capturedBuf;
+				PostProcessor::Status ppStatus = PostProcessor::Status::Error;
+				pp.processComplete.connect(
+					this, [&](Camera3RequestDescriptor::StreamBuffer *,
+						  PostProcessor::Status st) {
+						ppStatus = st;
+					});
+				pp.process(&buf);
+				buf.srcBuffer = nullptr;
+				buf.dstBuffer.reset();
+				if (ppStatus == PostProcessor::Status::Success) {
+					buf.status = Camera3RequestDescriptor::Status::Success;
+					encodedOk = true;
+					FRC_LOGI("JPEG encoded OK: %ux%u", sc.size.width, sc.size.height);
+				} else {
+					buf.status = Camera3RequestDescriptor::Status::Error;
+				}
+			} else if (srcMapped.isValid() && !srcMapped.planes().empty() &&
+				   cs->configuration().pixelFormat == formats::NV12) {
+				const uint8_t *srcY = srcMapped.planes()[0].data();
+				const uint8_t *srcUV = srcMapped.planes().size() >= 2
+					? srcMapped.planes()[1].data()
+					: (srcY + static_cast<size_t>(srcStride) * sc.size.height);
+				auto dst = std::make_unique<CameraBuffer>(
+					buf.ownedBuffer.get(), formats::NV12,
+					cs->configuration().size,
+					PROT_READ | PROT_WRITE);
+				if (dst && dst->isValid() && dst->numPlanes() >= 2) {
+					const unsigned int dstStride = cs->configuration().stride
+						? cs->configuration().stride
+						: cs->configuration().size.width;
+					int sr = libyuv::NV12Scale(
+						srcY, srcStride,
+						srcUV, srcStride,
+						sc.size.width, sc.size.height,
+						dst->plane(0).data(), dstStride,
+						dst->plane(1).data(), dstStride,
+						cs->configuration().size.width,
+						cs->configuration().size.height,
+						libyuv::kFilterBilinear);
+					buf.status = (sr == 0)
+						? Camera3RequestDescriptor::Status::Success
+						: Camera3RequestDescriptor::Status::Error;
+				} else {
+					buf.status = Camera3RequestDescriptor::Status::Error;
+				}
+			} else {
+				buf.status = Camera3RequestDescriptor::Status::Error;
+			}
+		}
+	}
+
+	/* Tear down full-res session cleanly and resume preview */
+	camera_->stop();
+	shotReq.reset();
+	allocator.reset();
+	restorePreview();
+
+	if (!encodedOk) {
+		for (auto &buf : descriptor->buffers_) {
+			if (buf.status != Camera3RequestDescriptor::Status::Success)
+				setBufferStatus(buf, Camera3RequestDescriptor::Status::Error);
+		}
+	}
+	descriptor->status_ = encodedOk
+		? Camera3RequestDescriptor::Status::Success
+		: Camera3RequestDescriptor::Status::Error;
+	return encodedOk;
+}
+
 int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Request)
 {
 	if (!isValidRequest(camera3Request))
@@ -1410,6 +1705,23 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 		lastSettings_ = camera3Request->settings;
 
 	descriptor->settings_ = lastSettings_;
+
+	if (fullResJpegStream_) {
+		bool hasFullRes = false;
+		for (uint32_t i = 0; i < camera3Request->num_output_buffers; i++) {
+			if (camera3Request->output_buffers[i].stream == fullResJpegStream_) {
+				hasFullRes = true;
+				break;
+			}
+		}
+		if (hasFullRes && captureFullResJpeg(descriptor.get(), camera3Request)) {
+			MutexLocker descriptorsLock(descriptorsMutex_);
+			descriptors_.push(std::move(descriptor));
+			descriptors_.back()->complete_ = true;
+			sendCaptureResults();
+			return 0;
+		}
+	}
 
 	LOG(HAL, Debug) << "Queueing request " << descriptor->request_->cookie()
 			<< " with " << descriptor->buffers_.size() << " streams";
@@ -1620,6 +1932,11 @@ void CameraDevice::processLiveFrame(Request *request)
 	if (!frame)
 		return;
 
+	if (!frame->planes().empty() && frame->planes()[0].fd.get() >= 0) {
+		struct DmaBufSync { uint64_t flags; };
+		DmaBufSync sync{ 1ULL /* DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ */ };
+		ioctl(frame->planes()[0].fd.get(), 0x40086200UL, &sync);
+	}
 	MappedFrameBuffer mapped(frame, MappedFrameBuffer::MapFlag::Read);
 	if (!mapped.isValid() || mapped.planes().empty())
 		return;
@@ -1658,12 +1975,41 @@ void CameraDevice::processLiveFrame(Request *request)
 			}
 	}
 
-	/* Center-crop Laplacian sharpness metric for software AF. */
-	uint64_t sharpSum = 0;
-	uint64_t sharpCount = 0;
+	/* Tap-to-focus ROI (or center 50% crop) Laplacian sharpness metric. */
+	std::array<int32_t, 5> afRegion;
+	bool afValid;
+	{
+		std::lock_guard<std::mutex> lock(afMutex_);
+		afRegion = afRegion_;
+		afValid = afRegionValid_;
+	}
 	unsigned int sx0 = width / 4, sx1 = width * 3 / 4;
 	unsigned int sy0 = height / 4, sy1 = height * 3 / 4;
-	constexpr unsigned int kSharpStep = 8;
+	if (afValid) {
+		unsigned int rx0 = std::min<unsigned int>(afRegion[0] * width / 4032, width - 1);
+		unsigned int rx1 = std::min<unsigned int>(afRegion[2] * width / 4032, width);
+		unsigned int ry0 = std::min<unsigned int>(afRegion[1] * height / 3024, height - 1);
+		unsigned int ry1 = std::min<unsigned int>(afRegion[3] * height / 3024, height);
+		if (rx1 > rx0 && ry1 > ry0) {
+			sx0 = std::clamp<unsigned int>(rx0, width / 8, width * 7 / 8);
+			sx1 = std::clamp<unsigned int>(rx1, width / 8, width * 7 / 8);
+			sy0 = std::clamp<unsigned int>(ry0, height / 8, height * 7 / 8);
+			sy1 = std::clamp<unsigned int>(ry1, height / 8, height * 7 / 8);
+			if (sx1 - sx0 < 160 && width >= 200) {
+				unsigned int cx = (sx0 + sx1) / 2;
+				sx0 = cx > 80 ? cx - 80 : 1;
+				sx1 = std::min(width - 1, sx0 + 160);
+			}
+			if (sy1 - sy0 < 120 && height >= 160) {
+				unsigned int cy = (sy0 + sy1) / 2;
+				sy0 = cy > 60 ? cy - 60 : 1;
+				sy1 = std::min(height - 1, sy0 + 120);
+			}
+		}
+	}
+	uint64_t sharpSum = 0;
+	uint64_t sharpCount = 0;
+	constexpr unsigned int kSharpStep = 6;
 	for (unsigned int y = std::max<unsigned int>(sy0, 1);
 	     y + 1 < std::min<unsigned int>(sy1, height - 1); y += kSharpStep) {
 		const uint8_t *row = yData + y * stride;
@@ -1693,43 +2039,92 @@ void CameraDevice::processLiveFrame(Request *request)
 		aeMeteringEv_ *= 0.8f;
 	}
 
-	static constexpr float kScanPositions[] = { 0.0f, 1.5f, 3.0f, 4.5f,
-						    6.5f, 10.0f };
-	constexpr unsigned int kScanCount =
-		sizeof(kScanPositions) / sizeof(kScanPositions[0]);
-	constexpr unsigned int kSettleFrames = 3;
+	static constexpr float kCoarsePositions[] = { 0.0f, 1.8f, 3.6f, 5.4f,
+						      7.5f, 10.0f };
+	constexpr unsigned int kCoarseCount =
+		sizeof(kCoarsePositions) / sizeof(kCoarsePositions[0]);
+	constexpr unsigned int kSettleFrames = 5;
 
 	if (afScanPending_) {
 		afScanPending_ = false;
 		afScanActive_ = true;
+		afStage_ = 0;
+		afDropCount_ = 0;
+		afFineCount_ = 0;
 		afScanIndex_ = 0;
 		afScanFrames_ = 0;
 		afBestSharpness_ = -1.0f;
-		afBestPosition_ = kScanPositions[0];
-		lensPosition_ = kScanPositions[0];
+		afBestPosition_ = kCoarsePositions[0];
+		lensPosition_ = kCoarsePositions[0];
 		lensPositionToSend_ = lensPosition_;
 		afState_ = ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
 	}
 
 	if (afScanActive_) {
 		if (afScanFrames_ >= kSettleFrames) {
+			float curPos = (afStage_ == 0) ? kCoarsePositions[afScanIndex_]
+						       : afFinePositions_[afScanIndex_];
 			if (sharpness > afBestSharpness_) {
 				afBestSharpness_ = sharpness;
-				afBestPosition_ = kScanPositions[afScanIndex_];
+				afBestPosition_ = curPos;
+				afDropCount_ = 0;
+			} else if (afStage_ == 0 && afScanIndex_ >= 2 &&
+				   sharpness < afBestSharpness_ * 0.80f) {
+				afDropCount_++;
 			}
+			AF_LOGI("stage=%u idx=%u pos=%.2f sharp=%.2f best=%.2f@%.2f",
+				afStage_, afScanIndex_, curPos, sharpness, afBestSharpness_, afBestPosition_);
 			afScanIndex_++;
 			afScanFrames_ = 0;
-			if (afScanIndex_ >= kScanCount) {
-				lensPosition_ = afBestPosition_;
-				lensPositionToSend_ = lensPosition_;
-				afScanActive_ = false;
-				afState_ = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
-				LOG(HAL, Info) << "AF scan done, position "
-					       << afBestPosition_
-					       << " sharpness " << afBestSharpness_;
+
+			if (afStage_ == 0) {
+				if (afScanIndex_ >= kCoarseCount || afDropCount_ >= 2) {
+					/* Build deduplicated fine refinement steps around coarse peak */
+					static constexpr float kOffsets[] = { -0.9f, -0.45f, 0.45f, 0.9f };
+					afFineCount_ = 0;
+					for (float off : kOffsets) {
+						float p = std::clamp(afBestPosition_ + off, 0.0f, 10.0f);
+						if (std::fabs(p - afBestPosition_) < 0.1f)
+							continue;
+						bool dup = false;
+						for (unsigned int k = 0; k < afFineCount_; k++) {
+							if (std::fabs(afFinePositions_[k] - p) < 0.1f) {
+								dup = true;
+								break;
+							}
+						}
+						if (!dup && afFineCount_ < 4)
+							afFinePositions_[afFineCount_++] = p;
+					}
+					if (afFineCount_ > 0) {
+						afStage_ = 1;
+						afScanIndex_ = 0;
+						lensPosition_ = afFinePositions_[0];
+						lensPositionToSend_ = lensPosition_;
+					} else {
+						lensPosition_ = afBestPosition_;
+						lensPositionToSend_ = lensPosition_;
+						afScanActive_ = false;
+						afState_ = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
+						AF_LOGI("AF 2-stage locked: pos=%.2f sharp=%.2f",
+							afBestPosition_, afBestSharpness_);
+					}
+				} else {
+					lensPosition_ = kCoarsePositions[afScanIndex_];
+					lensPositionToSend_ = lensPosition_;
+				}
 			} else {
-				lensPosition_ = kScanPositions[afScanIndex_];
-				lensPositionToSend_ = lensPosition_;
+				if (afScanIndex_ >= afFineCount_) {
+					lensPosition_ = afBestPosition_;
+					lensPositionToSend_ = lensPosition_;
+					afScanActive_ = false;
+					afState_ = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
+					AF_LOGI("AF 2-stage locked: pos=%.2f sharp=%.2f",
+						afBestPosition_, afBestSharpness_);
+				} else {
+					lensPosition_ = afFinePositions_[afScanIndex_];
+					lensPositionToSend_ = lensPosition_;
+				}
 			}
 		} else {
 			afScanFrames_++;
@@ -1739,6 +2134,20 @@ void CameraDevice::processLiveFrame(Request *request)
 
 void CameraDevice::requestComplete(Request *request)
 {
+	{
+		std::lock_guard<std::mutex> lock(fullResMutex_);
+		if (fullResActive_) {
+			fullResFrameOk_ = (request->status() == Request::RequestComplete);
+			if (fullResFrameOk_ && !request->buffers().empty())
+				fullResCapturedBuf_ = request->buffers().begin()->second;
+			else
+				fullResCapturedBuf_ = nullptr;
+			fullResGotFrame_ = true;
+			fullResCv_.notify_all();
+			return;
+		}
+	}
+
 	Camera3RequestDescriptor *descriptor =
 		reinterpret_cast<Camera3RequestDescriptor *>(request->cookie());
 
@@ -2029,10 +2438,11 @@ void CameraDevice::notifyError(uint32_t frameNumber, camera3_stream_t *stream,
  * Produce a set of fixed result metadata.
  */
 std::unique_ptr<CameraMetadata>
-CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor)
+CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor,
+				const ControlList *metadataOverride)
 {
 	std::lock_guard<std::mutex> afLock(afMutex_);
-	const ControlList &metadata = descriptor.request_->metadata();
+	const ControlList &metadata = metadataOverride ? *metadataOverride : descriptor.request_->metadata();
 	const CameraMetadata &settings = descriptor.settings_;
 	camera_metadata_ro_entry_t entry;
 	bool found;
@@ -2168,7 +2578,9 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor)
 				ANDROID_LENS_STATE_STATIONARY;
 	resultMetadata->addEntry(ANDROID_LENS_STATE, value);
 
-	value = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
+	value = lensControlAvailable_
+			? ANDROID_LENS_OPTICAL_STABILIZATION_MODE_ON
+			: ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
 	resultMetadata->addEntry(ANDROID_LENS_OPTICAL_STABILIZATION_MODE,
 				 value);
 

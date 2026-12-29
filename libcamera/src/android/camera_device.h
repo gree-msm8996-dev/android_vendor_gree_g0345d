@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -112,13 +113,16 @@ private:
 			 camera3_error_msg_code code) const;
 	int processControls(Camera3RequestDescriptor *descriptor);
 	void processLiveFrame(libcamera::Request *request);
+	bool captureFullResJpeg(Camera3RequestDescriptor *descriptor,
+				camera3_capture_request_t *camera3Request);
 	void completeDescriptor(Camera3RequestDescriptor *descriptor)
 		LIBCAMERA_TSA_EXCLUDES(descriptorsMutex_);
 	void sendCaptureResults() LIBCAMERA_TSA_REQUIRES(descriptorsMutex_);
 	void setBufferStatus(Camera3RequestDescriptor::StreamBuffer &buffer,
 			     Camera3RequestDescriptor::Status status);
 	std::unique_ptr<CameraMetadata> getResultMetadata(
-		const Camera3RequestDescriptor &descriptor);
+		const Camera3RequestDescriptor &descriptor,
+		const libcamera::ControlList *metadataOverride = nullptr);
 
 	unsigned int id_;
 	camera3_device_t camera3Device_;
@@ -185,5 +189,19 @@ private:
 	unsigned int afScanFrames_ = 0;
 	float afBestSharpness_ = 0.0f;
 	float afBestPosition_ = 3.03f;
+	unsigned int afStage_ = 0;
+	unsigned int afDropCount_ = 0;
+	float afFinePositions_[4] = {};
+	unsigned int afFineCount_ = 0;
 	uint32_t liveFrameCount_ = 0;
+
+	/* On-demand full-resolution JPEG shutter capture (bypasses single-stream limit). */
+	camera3_stream_t *fullResJpegStream_ = nullptr;
+	libcamera::Size fullResJpegSize_;
+	std::mutex fullResMutex_;
+	std::condition_variable fullResCv_;
+	bool fullResActive_ = false;
+	bool fullResGotFrame_ = false;
+	bool fullResFrameOk_ = false;
+	libcamera::FrameBuffer *fullResCapturedBuf_ = nullptr;
 };

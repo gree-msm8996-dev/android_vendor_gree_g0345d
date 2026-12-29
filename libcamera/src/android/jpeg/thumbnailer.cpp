@@ -22,10 +22,12 @@ Thumbnailer::Thumbnailer()
 {
 }
 
-void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat)
+void Thumbnailer::configure(const Size &sourceSize, PixelFormat pixelFormat,
+			    unsigned int stride)
 {
 	sourceSize_ = sourceSize;
 	pixelFormat_ = pixelFormat;
+	sourceStride_ = stride;
 
 	if (pixelFormat_ != formats::NV12) {
 		LOG(Thumbnailer, Error)
@@ -59,12 +61,16 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
 	const unsigned int tw = targetSize.width;
 	const unsigned int th = targetSize.height;
 
-	ASSERT(frame.planes().size() == 2);
+	if (frame.planes().empty())
+		return;
+	ASSERT(frame.planes().size() == 1 || frame.planes().size() == 2);
 	ASSERT(tw % 2 == 0 && th % 2 == 0);
 
-	/* Image scaling block implementing nearest-neighbour algorithm. */
+	const unsigned int srcStride = sourceStride_ >= sw ? sourceStride_ : sw;
 	unsigned char *src = frame.planes()[0].data();
-	unsigned char *srcC = frame.planes()[1].data();
+	unsigned char *srcC = frame.planes().size() >= 2
+				      ? frame.planes()[1].data()
+				      : (src + static_cast<size_t>(srcStride) * sh);
 	unsigned char *srcCb, *srcCr;
 	unsigned char *dstY, *srcY;
 
@@ -77,9 +83,9 @@ void Thumbnailer::createThumbnail(const FrameBuffer &source,
 		unsigned int sourceY = (sh * y + th / 2) / th;
 
 		dstY = dst + y * tw;
-		srcY = src + sw * sourceY;
-		srcCb = srcC + (sourceY / 2) * sw + 0;
-		srcCr = srcC + (sourceY / 2) * sw + 1;
+		srcY = src + static_cast<size_t>(srcStride) * sourceY;
+		srcCb = srcC + static_cast<size_t>(sourceY / 2) * srcStride + 0;
+		srcCr = srcC + static_cast<size_t>(sourceY / 2) * srcStride + 1;
 
 		for (unsigned int x = 0; x < tw; x += 2) {
 			unsigned int sourceX = (sw * x + tw / 2) / tw;

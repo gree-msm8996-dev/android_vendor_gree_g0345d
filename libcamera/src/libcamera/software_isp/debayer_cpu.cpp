@@ -14,6 +14,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define LIBCAM_USE_NEON 1
+#endif
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -76,7 +83,68 @@ DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const GlobalConfigurat
 	}
 }
 
-DebayerCpu::~DebayerCpu() = default;
+DebayerCpu::~DebayerCpu()
+{
+	stopWorkerPool();
+}
+
+void DebayerCpu::ensureWorkerPool()
+{
+	if (poolStarted_)
+		return;
+	poolStop_ = false;
+	poolJobSeq_ = 0;
+	poolPending_ = 0;
+	for (unsigned int i = 0; i < kNumBands - 1; i++)
+		workers_[i] = std::thread(&DebayerCpu::workerLoop, this, i + 1);
+	poolStarted_ = true;
+}
+
+void DebayerCpu::stopWorkerPool()
+{
+	if (!poolStarted_)
+		return;
+	{
+		std::lock_guard<std::mutex> lock(poolMutex_);
+		poolStop_ = true;
+	}
+	poolCv_.notify_all();
+	for (unsigned int i = 0; i < kNumBands - 1; i++) {
+		if (workers_[i].joinable())
+			workers_[i].join();
+	}
+	poolStarted_ = false;
+}
+
+void DebayerCpu::workerLoop(unsigned int bandIdx)
+{
+	uint64_t seenSeq = 0;
+	for (;;) {
+		const uint8_t *baseSrc;
+		uint8_t *baseDst;
+		unsigned int y0, y1;
+		{
+			std::unique_lock<std::mutex> lock(poolMutex_);
+			poolCv_.wait(lock, [&]() { return poolStop_ || poolJobSeq_ != seenSeq; });
+			if (poolStop_)
+				return;
+			seenSeq = poolJobSeq_;
+			baseSrc = poolSrc_;
+			baseDst = poolDst_;
+			y0 = poolBandStart_[bandIdx];
+			y1 = poolBandEnd_[bandIdx];
+		}
+
+		if (y1 > y0)
+			process2Band(bandIdx, baseSrc, baseDst, y0, y1);
+
+		{
+			std::lock_guard<std::mutex> lock(poolMutex_);
+			if (--poolPending_ == 0)
+				poolDoneCv_.notify_one();
+		}
+	}
+}
 
 #define DECLARE_SRC_POINTERS(pixel_t)                            \
 	const pixel_t *prev = (const pixel_t *)src[0] + xShift_; \
@@ -664,8 +732,49 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
 			yuvLines_[i].resize(window_.width * 3 + 64);
 	}
 
+	for (unsigned int b = 0; b < kNumBands; b++) {
+		WorkerScratch &ws = bands_[b];
+		for (unsigned int i = 0; i < 3; i++) {
+			ws.lscNodeV[i].resize(DebayerParams::kLscMaxWidth);
+			ws.lscBlockGains[i].resize(lscBlocks_);
+		}
+		if (enableInputMemcpy_) {
+			for (unsigned int i = 0; i <= inputConfig_.patternSize.height; i++)
+				ws.lineBuffers[i].resize(lineBufferLength_);
+		}
+		if (outputConfig_.yuv420) {
+			for (unsigned int i = 0; i < 2; i++)
+				ws.yuvLines[i].resize(window_.width * 3 + 64);
+		}
+		ws.lineBufferIndex = 0;
+	}
+
+	eglInW_ = inputCfg.size.width;
+	eglInH_ = inputCfg.size.height;
+	eglCcmEnabled_ = ccmEnabled;
+	{
+		BayerFormat bf = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+		eglEligible_ = (bf.bitDepth == 10 &&
+				bf.packing == BayerFormat::Packing::CSI2 &&
+				outputConfig_.yuv420);
+		eglPhaseX_ = 0;
+		eglPhaseY_ = 0;
+		switch (bf.order) {
+		case BayerFormat::RGGB: eglPhaseX_ = 0; eglPhaseY_ = 0; break;
+		case BayerFormat::GRBG: eglPhaseX_ = 1; eglPhaseY_ = 0; break;
+		case BayerFormat::GBRG: eglPhaseX_ = 0; eglPhaseY_ = 1; break;
+		case BayerFormat::BGGR: eglPhaseX_ = 1; eglPhaseY_ = 1; break;
+		default: eglEligible_ = false; break;
+		}
+	}
+
+	if (inputConfig_.patternSize.height == 2)
+		ensureWorkerPool();
+
 	encounteredFrames_ = 0;
 	frameProcessTime_ = 0;
+	perfCount_ = 0;
+	perfTimeNs_ = 0;
 
 	return 0;
 }
@@ -1016,66 +1125,379 @@ void DebayerCpu::yuvConvertLine(const uint8_t *rgb, unsigned int y)
 	}
 }
 
-void DebayerCpu::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+void DebayerCpu::lscComputeRowGainsBand(WorkerScratch &ws, int rowOff) const
 {
-	unsigned int yEnd = window_.height;
-	/* Holds [0] previous- [1] current- [2] next-line */
+	const unsigned int gw = lscGrid_.width;
+	const unsigned int gh = lscGrid_.height;
+	const unsigned int width = window_.width;
+	const unsigned int height = window_.height;
+
+	unsigned int row = rowOff < 0 ? 0 : static_cast<unsigned int>(rowOff);
+	if (row >= height)
+		row = height - 1;
+
+	const double fy = (gh <= 1 || height <= 1) ?
+				  0.0 : static_cast<double>(row) * (gh - 1) / (height - 1);
+	unsigned int y0 = static_cast<unsigned int>(fy);
+	if (y0 >= gh)
+		y0 = gh - 1;
+	const unsigned int y1 = std::min(gh - 1, y0 + 1);
+	const float ty = static_cast<float>(fy - y0);
+
+	for (unsigned int x = 0; x < gw; x++) {
+		const float w0 = lscGrid_.r[y0 * gw + x];
+		const float w1 = lscGrid_.r[y1 * gw + x];
+		ws.lscNodeV[0][x] = w0 + (w1 - w0) * ty;
+
+		const float g0 = lscGrid_.g[y0 * gw + x];
+		const float g1 = lscGrid_.g[y1 * gw + x];
+		ws.lscNodeV[1][x] = g0 + (g1 - g0) * ty;
+
+		const float b0 = lscGrid_.b[y0 * gw + x];
+		const float b1 = lscGrid_.b[y1 * gw + x];
+		ws.lscNodeV[2][x] = b0 + (b1 - b0) * ty;
+	}
+
+	for (unsigned int blk = 0; blk < lscBlocks_; blk++) {
+		unsigned int col = blk * 16 + 8;
+		if (col >= width)
+			col = width - 1;
+
+		const double gxf = (gw <= 1 || width <= 1) ?
+					   0.0 : static_cast<double>(col) * (gw - 1) / (width - 1);
+		unsigned int x0 = static_cast<unsigned int>(gxf);
+		if (x0 >= gw)
+			x0 = gw - 1;
+		const unsigned int x1 = std::min(gw - 1, x0 + 1);
+		const float tx = static_cast<float>(gxf - x0);
+
+		for (unsigned int ch = 0; ch < 3; ch++) {
+			float v = ws.lscNodeV[ch][x0];
+			v += (ws.lscNodeV[ch][x1] - v) * tx;
+			v = std::clamp(v, 0.0f, 4.0f);
+			ws.lscBlockGains[ch][blk] =
+				static_cast<uint16_t>(v * 256.0f + 0.5f);
+		}
+	}
+}
+
+void DebayerCpu::lscScaleLineBand(WorkerScratch &ws, uint8_t *dst,
+				  const uint8_t *src, int rowOff) const
+{
+	lscComputeRowGainsBand(ws, rowOff);
+
+	const unsigned int width = window_.width;
+	const unsigned int padPx = lscPaddingPx_;
+	const unsigned int rowParity = (static_cast<unsigned int>(window_.y) + rowOff) & 1;
+
+	auto applyVal = [&](unsigned int val, unsigned int ch, unsigned int outCol) -> unsigned int {
+		const unsigned int gain = ws.lscBlockGains[ch][outCol >> 4];
+		const int v = static_cast<int>(val) - static_cast<int>(lscBlackSample_);
+		if (v <= 0)
+			return lscBlackSample_;
+		unsigned int out = (static_cast<unsigned int>(v) * gain +
+				    (lscBlackSample_ << 8)) >> 8;
+		return out > lscWhiteSample_ ? lscWhiteSample_ : out;
+	};
+	auto clampCol = [width](int c) -> unsigned int {
+		if (c < 0)
+			return 0;
+		return static_cast<unsigned int>(c) >= width ? width - 1 : static_cast<unsigned int>(c);
+	};
+
+	if (lscPacked_) {
+		const unsigned int bytes = lineBufferLength_;
+		for (unsigned int i = 0; i < bytes; i++) {
+			const unsigned int w = i % 5;
+			if (w == 4) {
+				dst[i] = src[i];
+				continue;
+			}
+			const unsigned int s = (i / 5) * 4 + w;
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			dst[i] = static_cast<uint8_t>(applyVal(src[i], ch, col));
+		}
+		return;
+	}
+
+	const unsigned int nSamples = lineBufferLength_ / lscBytesPerSample_;
+	if (lscBytesPerSample_ == 2) {
+		uint16_t *out = reinterpret_cast<uint16_t *>(dst);
+		const uint16_t *in = reinterpret_cast<const uint16_t *>(src);
+		for (unsigned int s = 0; s < nSamples; s++) {
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			out[s] = static_cast<uint16_t>(applyVal(in[s], ch, col));
+		}
+	} else {
+		for (unsigned int s = 0; s < nSamples; s++) {
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			dst[s] = static_cast<uint8_t>(applyVal(src[s], ch, col));
+		}
+	}
+}
+
+void DebayerCpu::setupInputMemcpyBand(WorkerScratch &ws,
+				      const uint8_t *linePointers[]) const
+{
+	if (!enableInputMemcpy_)
+		return;
+	for (unsigned int i = 0; i < 2; i++) {
+		const uint8_t *srcPtr = linePointers[i + 1] - lineBufferPadding_;
+		uint8_t *buf = ws.lineBuffers[i].data();
+		if (lscActive_) {
+			const int rowOff = (linePointers[i + 1] - processSrc_) /
+					   (ptrdiff_t)inputConfig_.stride;
+			lscScaleLineBand(ws, buf, srcPtr, rowOff);
+		} else {
+			memcpy(buf, srcPtr, lineBufferLength_);
+		}
+		linePointers[i + 1] = buf + lineBufferPadding_;
+	}
+	ws.lineBufferIndex = 2;
+}
+
+void DebayerCpu::memcpyNextLineBand(WorkerScratch &ws,
+				    const uint8_t *linePointers[]) const
+{
+	if (!enableInputMemcpy_)
+		return;
+	uint8_t *buf = ws.lineBuffers[ws.lineBufferIndex].data();
+	if (lscActive_) {
+		const int rowOff = (linePointers[2] - processSrc_) /
+				   (ptrdiff_t)inputConfig_.stride;
+		lscScaleLineBand(ws, buf, linePointers[2] - lineBufferPadding_, rowOff);
+	} else {
+		memcpy(buf, linePointers[2] - lineBufferPadding_, lineBufferLength_);
+	}
+	linePointers[2] = buf + lineBufferPadding_;
+	ws.lineBufferIndex = (ws.lineBufferIndex + 1) % 3;
+}
+
+void DebayerCpu::yuvConvertLineBand(WorkerScratch &ws, const uint8_t *rgb, unsigned int y)
+{
+	const unsigned int width = window_.width;
+	const unsigned int stride = outputConfig_.stride;
+	uint8_t *yLine = yuvY_ + y * stride;
+
+	unsigned int x = 0;
+#ifdef LIBCAM_USE_NEON
+	const uint8x8_t cR = vdup_n_u8(77);
+	const uint8x8_t cG = vdup_n_u8(150);
+	const uint8x8_t cB = vdup_n_u8(29);
+	const uint16x8_t c128 = vdupq_n_u16(128);
+	for (; x + 16 <= width; x += 16) {
+		const uint8x16x3_t p = vld3q_u8(rgb + 3 * x);
+		uint16x8_t lo = vmlal_u8(vmlal_u8(vmlal_u8(c128, vget_low_u8(p.val[2]), cR),
+						  vget_low_u8(p.val[1]), cG),
+					 vget_low_u8(p.val[0]), cB);
+		uint16x8_t hi = vmlal_u8(vmlal_u8(vmlal_u8(c128, vget_high_u8(p.val[2]), cR),
+						  vget_high_u8(p.val[1]), cG),
+					 vget_high_u8(p.val[0]), cB);
+		uint8x16_t yv = vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
+		vst1q_u8(yLine + x, yv);
+	}
+#endif
+	for (; x < width; x++) {
+		const int b = rgb[3 * x + 0];
+		const int g = rgb[3 * x + 1];
+		const int r = rgb[3 * x + 2];
+		yLine[x] = yuvClamp((77 * r + 150 * g + 29 * b + 128) >> 8);
+	}
+
+	if (!(y & 1))
+		return;
+
+	const uint8_t *prev = ws.yuvLines[0].data();
+	uint8_t *uvLine = yuvUV_ + (y / 2) * stride;
+	const bool swap = outputConfig_.swapCbCr;
+
+	x = 0;
+#ifdef LIBCAM_USE_NEON
+	const int16x8_t uR = vdupq_n_s16(-43);
+	const int16x8_t uG = vdupq_n_s16(-85);
+	const int16x8_t uB = vdupq_n_s16(128);
+	const int16x8_t vR = vdupq_n_s16(128);
+	const int16x8_t vG = vdupq_n_s16(-107);
+	const int16x8_t vB = vdupq_n_s16(-21);
+	const int16x8_t preBias = vdupq_n_s16(127); /* 128*255+127=32767, avoids int16 wrap */
+	const int16x8_t bias = vdupq_n_s16(128);
+	for (; x + 16 <= width; x += 16) {
+		const uint8x16x3_t p0 = vld3q_u8(prev + 3 * x);
+		const uint8x16x3_t p1 = vld3q_u8(rgb + 3 * x);
+		/* 2x2 horizontal + vertical average per channel (8 pairs) */
+		uint16x8_t bSum = vaddq_u16(vpaddlq_u8(p0.val[0]), vpaddlq_u8(p1.val[0]));
+		uint16x8_t gSum = vaddq_u16(vpaddlq_u8(p0.val[1]), vpaddlq_u8(p1.val[1]));
+		uint16x8_t rSum = vaddq_u16(vpaddlq_u8(p0.val[2]), vpaddlq_u8(p1.val[2]));
+		int16x8_t bAvg = vreinterpretq_s16_u16(vrshrq_n_u16(bSum, 2));
+		int16x8_t gAvg = vreinterpretq_s16_u16(vrshrq_n_u16(gSum, 2));
+		int16x8_t rAvg = vreinterpretq_s16_u16(vrshrq_n_u16(rSum, 2));
+
+		int16x8_t uNum = vmlaq_s16(vmlaq_s16(vmlaq_s16(preBias, rAvg, uR), gAvg, uG), bAvg, uB);
+		int16x8_t vNum = vmlaq_s16(vmlaq_s16(vmlaq_s16(preBias, rAvg, vR), gAvg, vG), bAvg, vB);
+		/* Match C truncation towards 0 on /256 then +128 clamp [0,255] */
+		int16x8_t uRes = vaddq_s16(vshrq_n_s16(vaddq_s16(uNum, vdupq_n_s16(0)), 8), bias);
+		int16x8_t vRes = vaddq_s16(vshrq_n_s16(vaddq_s16(vNum, vdupq_n_s16(0)), 8), bias);
+		uint8x8x2_t out;
+		if (swap) {
+			out.val[0] = vqmovun_s16(vRes);
+			out.val[1] = vqmovun_s16(uRes);
+		} else {
+			out.val[0] = vqmovun_s16(uRes);
+			out.val[1] = vqmovun_s16(vRes);
+		}
+		vst2_u8(uvLine + x, out);
+	}
+#endif
+	for (; x < width; x += 2) {
+		const int b = (prev[3 * x + 0] + prev[3 * x + 3] +
+			       rgb[3 * x + 0] + rgb[3 * x + 3] + 2) / 4;
+		const int g = (prev[3 * x + 1] + prev[3 * x + 4] +
+			       rgb[3 * x + 1] + rgb[3 * x + 4] + 2) / 4;
+		const int r = (prev[3 * x + 2] + prev[3 * x + 5] +
+			       rgb[3 * x + 2] + rgb[3 * x + 5] + 2) / 4;
+
+		const uint8_t u = yuvClamp((-43 * r - 85 * g + 128 * b + 128) / 256 + 128);
+		const uint8_t v = yuvClamp((128 * r - 107 * g - 21 * b + 128) / 256 + 128);
+
+		if (swap) {
+			uvLine[x] = v;
+			uvLine[x + 1] = u;
+		} else {
+			uvLine[x] = u;
+			uvLine[x + 1] = v;
+		}
+	}
+}
+
+void DebayerCpu::debayerLineBand(WorkerScratch &ws, debayerFn fn, uint8_t *dst,
+				 const uint8_t *src[], unsigned int y)
+{
+	if (!outputConfig_.yuv420) {
+		(this->*fn)(dst, src);
+		return;
+	}
+	uint8_t *line = ws.yuvLines[y & 1].data();
+	(this->*fn)(line, src);
+	yuvConvertLineBand(ws, line, y);
+}
+
+void DebayerCpu::process2Band(unsigned int bandIdx, const uint8_t *baseSrc,
+			      uint8_t *baseDst, unsigned int yStart, unsigned int yEnd)
+{
+	WorkerScratch &ws = bands_[bandIdx];
+	const unsigned int inStride = inputConfig_.stride;
+	const unsigned int outStride = outputConfig_.stride;
+	const unsigned int height = window_.height;
+	const bool yuv = outputConfig_.yuv420;
+	const bool clampTop = (window_.y == 0 && yStart == 0);
+	const bool clampBottom = (window_.y == 0 && yEnd == height);
+
+	const uint8_t *src = baseSrc + yStart * inStride;
+	uint8_t *dst = yuv ? nullptr : (baseDst + yStart * outStride);
 	const uint8_t *linePointers[3];
 
-	/* Adjust src to top left corner of the window */
-	src += window_.y * inputConfig_.stride + window_.x * inputConfig_.bpp / 8;
-	processSrc_ = src;
-
 	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
-	if (window_.y) {
-		linePointers[1] = src - inputConfig_.stride; /* previous-line */
+	if (clampTop) {
+		linePointers[1] = src + inStride;
 		linePointers[2] = src;
 	} else {
-		/* window_.y == 0, use the next line as prev line */
-		linePointers[1] = src + inputConfig_.stride;
+		linePointers[1] = src - inStride;
 		linePointers[2] = src;
-		/*
-		 * Last 2 lines also need special handling.
-		 * (And configure() ensures that yEnd >= 2.)
-		 */
-		yEnd -= 2;
 	}
 
-	setupInputMemcpy(linePointers);
+	setupInputMemcpyBand(ws, linePointers);
 
-	for (unsigned int y = 0; y < yEnd; y += 2) {
+	unsigned int loopEnd = clampBottom ? (yEnd - 2) : yEnd;
+	for (unsigned int y = yStart; y < loopEnd; y += 2) {
 		shiftLinePointers(linePointers, src);
-		memcpyNextLine(linePointers);
-		stats_->processLine0(frame, y, linePointers);
-		debayerLine(debayer0_, dst, linePointers, y);
-		src += inputConfig_.stride;
-		if (!outputConfig_.yuv420)
-			dst += outputConfig_.stride;
+		memcpyNextLineBand(ws, linePointers);
+		debayerLineBand(ws, debayer0_, dst, linePointers, y);
+		src += inStride;
+		if (!yuv)
+			dst += outStride;
 
 		shiftLinePointers(linePointers, src);
-		memcpyNextLine(linePointers);
-		debayerLine(debayer1_, dst, linePointers, y + 1);
-		src += inputConfig_.stride;
-		if (!outputConfig_.yuv420)
-			dst += outputConfig_.stride;
+		memcpyNextLineBand(ws, linePointers);
+		debayerLineBand(ws, debayer1_, dst, linePointers, y + 1);
+		src += inStride;
+		if (!yuv)
+			dst += outStride;
 	}
 
-	if (window_.y == 0) {
+	if (clampBottom) {
 		shiftLinePointers(linePointers, src);
-		memcpyNextLine(linePointers);
-		stats_->processLine0(frame, yEnd, linePointers);
-		debayerLine(debayer0_, dst, linePointers, yEnd);
-		src += inputConfig_.stride;
-		if (!outputConfig_.yuv420)
-			dst += outputConfig_.stride;
+		memcpyNextLineBand(ws, linePointers);
+		debayerLineBand(ws, debayer0_, dst, linePointers, loopEnd);
+		src += inStride;
+		if (!yuv)
+			dst += outStride;
 
 		shiftLinePointers(linePointers, src);
-		/* next line may point outside of src, use prev. */
 		linePointers[2] = linePointers[0];
-		debayerLine(debayer1_, dst, linePointers, yEnd + 1);
-		src += inputConfig_.stride;
-		if (!outputConfig_.yuv420)
-			dst += outputConfig_.stride;
+		debayerLineBand(ws, debayer1_, dst, linePointers, loopEnd + 1);
+	}
+}
+
+void DebayerCpu::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+{
+	const unsigned int height = window_.height;
+	const unsigned int inStride = inputConfig_.stride;
+
+	/* Adjust src to top left corner of the window */
+	src += window_.y * inStride + window_.x * inputConfig_.bpp / 8;
+	processSrc_ = src;
+
+	/* Compute horizontal even-aligned bands for 4-core parallel debayer */
+	const bool usePool = poolStarted_ && height >= 16;
+	unsigned int bandStart[kNumBands] = {};
+	unsigned int bandEnd[kNumBands] = {};
+	if (usePool) {
+		unsigned int chunk = ((height / kNumBands) + 1u) & ~1u;
+		for (unsigned int b = 0; b < kNumBands; b++) {
+			bandStart[b] = b * chunk;
+			bandEnd[b] = (b == kNumBands - 1) ? height : std::min(height, (b + 1) * chunk);
+			if (bandStart[b] > height)
+				bandStart[b] = height;
+		}
+		{
+			std::lock_guard<std::mutex> lock(poolMutex_);
+			poolSrc_ = src;
+			poolDst_ = dst;
+			poolPending_ = kNumBands - 1;
+			for (unsigned int b = 0; b < kNumBands; b++) {
+				poolBandStart_[b] = bandStart[b];
+				poolBandEnd_[b] = bandEnd[b];
+			}
+			poolJobSeq_++;
+		}
+		poolCv_.notify_all();
+	}
+
+	/* Run lightweight AWB/AE stats on sampled rows (only every Nth frame internally) */
+	if (!lscActive_) {
+		const unsigned int statsEnd = (window_.y == 0) ? height : height;
+		for (unsigned int y = 0; y < statsEnd; y += 4) {
+			const uint8_t *lp[3] = {
+				(y == 0 ? src + inStride : src + (y - 1) * inStride),
+				src + y * inStride,
+				(y + 1 < height ? src + (y + 1) * inStride : src + y * inStride),
+			};
+			stats_->processLine0(frame, y, lp);
+		}
+	}
+
+	if (usePool) {
+		/* Calling thread executes band 0 concurrently with workers 1..3 */
+		if (bandEnd[0] > bandStart[0])
+			process2Band(0, src, dst, bandStart[0], bandEnd[0]);
+
+		std::unique_lock<std::mutex> lock(poolMutex_);
+		poolDoneCv_.wait(lock, [&]() { return poolPending_ == 0; });
+	} else {
+		process2Band(0, src, dst, 0, height);
 	}
 }
 
@@ -1146,13 +1568,9 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 {
 	timespec frameStartTime;
 
-	bool measure = framesToMeasure_ > 0 &&
-		       encounteredFrames_ < skipBeforeMeasure_ + framesToMeasure_ &&
-		       ++encounteredFrames_ > skipBeforeMeasure_;
-	if (measure) {
-		frameStartTime = {};
-		clock_gettime(CLOCK_MONOTONIC_RAW, &frameStartTime);
-	}
+	frameStartTime = {};
+	clock_gettime(CLOCK_MONOTONIC_RAW, &frameStartTime);
+	bool measure = true;
 
 	std::vector<DmaSyncer> dmaSyncers;
 	for (const FrameBuffer::Plane &plane : input->planes())
@@ -1217,27 +1635,69 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 			yuvUV_ = yuvY_ + outputConfig_.stride * window_.height;
 	}
 
-	if (inputConfig_.patternSize.height == 2)
-		process2(frame, in.planes()[0].data(), out.planes()[0].data());
-	else
-		process4(frame, in.planes()[0].data(), out.planes()[0].data());
+	bool gpuDone = false;
+	if (eglEligible_ && !egl_.isDisabled()) {
+		const bool allowDmabufZc = (output->planes().size() >= 2);
+		int outFdY = allowDmabufZc ? output->planes()[0].fd.get() : -1;
+		unsigned int outOffY = allowDmabufZc ? output->planes()[0].offset : 0;
+		int outFdUV = allowDmabufZc ? output->planes()[1].fd.get() : -1;
+		unsigned int outOffUV = allowDmabufZc ? output->planes()[1].offset : 0;
+		gpuDone = egl_.process(in.planes()[0].data(), inputConfig_.stride,
+				       eglInW_, eglInH_,
+				       window_.x, window_.y,
+				       window_.width, window_.height,
+				       eglPhaseX_, eglPhaseY_,
+				       outputConfig_.swapCbCr,
+				       eglCcmEnabled_,
+				       swapRedBlueGains_,
+				       params,
+				       outFdY, outOffY, outFdUV, outOffUV,
+				       yuvY_, yuvUV_, outputConfig_.stride, nullptr);
+		if (gpuDone) {
+			const unsigned int inStride = inputConfig_.stride;
+			const uint8_t *src = in.planes()[0].data() +
+					     window_.y * inStride +
+					     window_.x * inputConfig_.bpp / 8;
+			const unsigned int h = window_.height;
+			for (unsigned int y = 0; y < h; y += 4) {
+				const uint8_t *lp[3] = {
+					(y == 0 ? src + inStride : src + (y - 1) * inStride),
+					src + y * inStride,
+					(y + 1 < h ? src + (y + 1) * inStride : src + y * inStride),
+				};
+				stats_->processLine0(frame, y, lp);
+			}
+		}
+	}
+
+	if (!gpuDone) {
+		if (inputConfig_.patternSize.height == 2)
+			process2(frame, in.planes()[0].data(), out.planes()[0].data());
+		else
+			process4(frame, in.planes()[0].data(), out.planes()[0].data());
+	}
 
 	for (unsigned int i = 0; i < metadata.planes().size(); i++)
 		metadata.planes()[i].bytesused = out.planes()[i].size();
 
 	dmaSyncers.clear();
 
-	/* Measure before emitting signals */
-	if (measure) {
+	/* Periodic FPS/timing log every 60 frames */
+	if (measure && !gpuDone) {
 		timespec frameEndTime = {};
 		clock_gettime(CLOCK_MONOTONIC_RAW, &frameEndTime);
-		frameProcessTime_ += timeDiff(frameEndTime, frameStartTime);
-		if (encounteredFrames_ == skipBeforeMeasure_ + framesToMeasure_) {
-			LOG(Debayer, Info)
-				<< "Processed " << framesToMeasure_
-				<< " frames in " << frameProcessTime_ / 1000 << "us, "
-				<< frameProcessTime_ / (1000 * framesToMeasure_)
-				<< " us/frame";
+		perfTimeNs_ += timeDiff(frameEndTime, frameStartTime);
+		if (++perfCount_ == 60) {
+			const int64_t avgUs = perfTimeNs_ / (1000LL * perfCount_);
+			const double fps = avgUs > 0 ? 1e6 / avgUs : 0.0;
+#ifdef __ANDROID__
+			__android_log_print(ANDROID_LOG_INFO, "DebayerCpu",
+					    "4core+NEON %ux%u: avg %lld us/frame (max %.1f fps)",
+					    window_.width, window_.height,
+					    (long long)avgUs, fps);
+#endif
+			perfCount_ = 0;
+			perfTimeNs_ = 0;
 		}
 	}
 
