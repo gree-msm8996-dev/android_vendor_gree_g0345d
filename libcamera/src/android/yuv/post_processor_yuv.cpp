@@ -9,6 +9,7 @@
 
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
+#include <cutils/native_handle.h>
 
 #include <libyuv/scale.h>
 
@@ -33,6 +34,21 @@ void syncDmaBuf(const FrameBuffer &buf, uint64_t flags)
 	struct dma_buf_sync sync = { .flags = flags };
 	for (const FrameBuffer::Plane &plane : buf.planes()) {
 		int fd = plane.fd.get();
+		if (fd < 0 || fd == lastFd)
+			continue;
+		ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+		lastFd = fd;
+	}
+}
+
+void syncNativeHandle(const native_handle_t *handle, uint64_t flags)
+{
+	if (!handle)
+		return;
+	int lastFd = -1;
+	struct dma_buf_sync sync = { .flags = flags };
+	for (int i = 0; i < handle->numFds; ++i) {
+		int fd = handle->data[i];
 		if (fd < 0 || fd == lastFd)
 			continue;
 		ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
@@ -87,9 +103,13 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 					    : destinationStride_[1];
 
 	syncDmaBuf(source, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+	syncNativeHandle(streamBuffer->ownedBuffer.get(),
+			 DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
 
 	const MappedFrameBuffer sourceMapped(&source, MappedFrameBuffer::MapFlag::Read);
 	if (!sourceMapped.isValid()) {
+		syncNativeHandle(streamBuffer->ownedBuffer.get(),
+				 DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
 		syncDmaBuf(source, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 		LOG(YUV, Error) << "Failed to mmap camera frame buffer";
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
@@ -109,6 +129,8 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 				    destinationSize_.height,
 				    libyuv::FilterMode::kFilterLinear);
 
+	syncNativeHandle(streamBuffer->ownedBuffer.get(),
+			 DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
 	syncDmaBuf(source, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 
 	if (ret) {

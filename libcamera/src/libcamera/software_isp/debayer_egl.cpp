@@ -808,8 +808,9 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 
 	struct DmaBufSync { uint64_t flags; };
 	static constexpr unsigned long kDmaBufIoctlSync = 0x40086200UL; /* _IOW('b', 0, struct dma_buf_sync) */
-	static constexpr uint64_t kDmaBufSyncRead = (1ULL << 0);
+	static constexpr uint64_t kDmaBufSyncWrite = (1ULL << 1);
 	static constexpr uint64_t kDmaBufSyncStart = (0ULL << 2);
+	static constexpr uint64_t kDmaBufSyncEnd = (1ULL << 2);
 
 	/* Freedreno Mesa 24.3 requires 4096-byte page-aligned plane offsets.
 	 * Decouple Y and UV so Y (always offset 0) runs zero-copy on every resolution! */
@@ -912,6 +913,15 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 
 	/* Read back only plane(s) that did not use zero-copy */
 	if (!zcY || !zcUV) {
+		DmaBufSync syncStart{ kDmaBufSyncStart | kDmaBufSyncWrite };
+		DmaBufSync syncEnd{ kDmaBufSyncEnd | kDmaBufSyncWrite };
+		const bool syncY = !zcY && outFdY >= 0;
+		const bool syncUV = !zcUV && outFdUV >= 0 && (!syncY || outFdUV != outFdY);
+		if (syncY)
+			ioctl(outFdY, kDmaBufIoctlSync, &syncStart);
+		if (syncUV)
+			ioctl(outFdUV, kDmaBufIoctlSync, &syncStart);
+
 		g.glPixelStorei(kGlPackAlignment, 1);
 		if (!zcY) {
 			g.glBindFramebuffer(kGlFramebuffer, fboY_);
@@ -924,17 +934,17 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 			g.glReadPixels(0, 0, outW / 2, outH / 2, kGlRg, kGlUnsignedByte, yuvUV);
 		}
 		g.glPixelStorei(kGlPackRowLength, 0);
+
+		if (syncY)
+			ioctl(outFdY, kDmaBufIoctlSync, &syncEnd);
+		if (syncUV)
+			ioctl(outFdUV, kDmaBufIoctlSync, &syncEnd);
 	}
 
 	if (zcY || zcUV) {
 		g.glFinish();
 		if (imgY != kEglNoImage) g.eglDestroyImageKHR(eglDisplay_, imgY);
 		if (imgUV != kEglNoImage) g.eglDestroyImageKHR(eglDisplay_, imgUV);
-		DmaBufSync sync{ kDmaBufSyncStart | kDmaBufSyncRead };
-		if (zcY)
-			ioctl(outFdY, kDmaBufIoctlSync, &sync);
-		if (zcUV && (!zcY || outFdUV != outFdY))
-			ioctl(outFdUV, kDmaBufIoctlSync, &sync);
 	}
 	clock_gettime(CLOCK_MONOTONIC_RAW, &tEnd);
 

@@ -1999,11 +1999,28 @@ void CameraDevice::processLiveFrame(Request *request)
 	if (!frame)
 		return;
 
-	if (!frame->planes().empty() && frame->planes()[0].fd.get() >= 0) {
-		struct DmaBufSync { uint64_t flags; };
-		DmaBufSync sync{ 1ULL /* DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ */ };
-		ioctl(frame->planes()[0].fd.get(), 0x40086200UL, &sync);
-	}
+	const int liveSyncFd = (!frame->planes().empty() && frame->planes()[0].fd.get() >= 0)
+				       ? frame->planes()[0].fd.get()
+				       : -1;
+	struct LiveDmaBufSyncGuard {
+		int fd;
+		explicit LiveDmaBufSyncGuard(int f) : fd(f)
+		{
+			if (fd >= 0) {
+				struct DmaBufSync { uint64_t flags; };
+				DmaBufSync sync{ 1ULL /* DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ */ };
+				ioctl(fd, 0x40086200UL, &sync);
+			}
+		}
+		~LiveDmaBufSyncGuard()
+		{
+			if (fd >= 0) {
+				struct DmaBufSync { uint64_t flags; };
+				DmaBufSync sync{ 5ULL /* DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ */ };
+				ioctl(fd, 0x40086200UL, &sync);
+			}
+		}
+	} liveSyncGuard(liveSyncFd);
 	MappedFrameBuffer mapped(frame, MappedFrameBuffer::MapFlag::Read);
 	if (!mapped.isValid() || mapped.planes().empty())
 		return;
