@@ -183,8 +183,16 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 	}
 
 	const StreamConfiguration &output = configuration();
+	const PixelFormat outFormat =
+		cameraDevice_->capabilities()->toPixelFormat(camera3Stream_->format);
+	const PixelFormat dstFormat =
+		(outFormat == formats::MJPEG) ? output.pixelFormat : outFormat;
+	const Size dstSize =
+		(outFormat == formats::MJPEG)
+			? output.size
+			: Size(camera3Stream_->width, camera3Stream_->height);
 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
-		streamBuffer->ownedBuffer.get(), output.pixelFormat, output.size,
+		streamBuffer->ownedBuffer.get(), dstFormat, dstSize,
 		PROT_READ | PROT_WRITE);
 	if (!streamBuffer->dstBuffer->isValid()) {
 		LOG(HAL, Error) << "Failed to create destination buffer";

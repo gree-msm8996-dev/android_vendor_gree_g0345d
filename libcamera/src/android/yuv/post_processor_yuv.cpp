@@ -7,6 +7,9 @@
 
 #include "post_processor_yuv.h"
 
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+
 #include <libyuv/scale.h>
 
 #include <libcamera/base/log.h>
@@ -22,6 +25,23 @@ using namespace libcamera;
 
 LOG_DEFINE_CATEGORY(YUV)
 
+namespace {
+
+void syncDmaBuf(const FrameBuffer &buf, uint64_t flags)
+{
+	int lastFd = -1;
+	struct dma_buf_sync sync = { .flags = flags };
+	for (const FrameBuffer::Plane &plane : buf.planes()) {
+		int fd = plane.fd.get();
+		if (fd < 0 || fd == lastFd)
+			continue;
+		ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+		lastFd = fd;
+	}
+}
+
+} /* namespace */
+
 int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
 				const StreamConfiguration &outCfg)
 {
@@ -32,8 +52,8 @@ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
 		return -EINVAL;
 	}
 
-	if (inCfg.size < outCfg.size) {
-		LOG(YUV, Error) << "Up-scaling is not supported"
+	if (inCfg.size.isNull() || outCfg.size.isNull()) {
+		LOG(YUV, Error) << "Invalid zero size"
 				<< " (from " << inCfg.size
 				<< " to " << outCfg.size << ")";
 		return -EINVAL;
@@ -59,8 +79,18 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 		return;
 	}
 
+	const uint32_t dstStride0 = destination->stride(0)
+					    ? destination->stride(0)
+					    : destinationStride_[0];
+	const uint32_t dstStride1 = destination->stride(1)
+					    ? destination->stride(1)
+					    : destinationStride_[1];
+
+	syncDmaBuf(source, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+
 	const MappedFrameBuffer sourceMapped(&source, MappedFrameBuffer::MapFlag::Read);
 	if (!sourceMapped.isValid()) {
+		syncDmaBuf(source, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 		LOG(YUV, Error) << "Failed to mmap camera frame buffer";
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
 		return;
@@ -72,12 +102,15 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 				    sourceStride_[1],
 				    sourceSize_.width, sourceSize_.height,
 				    destination->plane(0).data(),
-				    destinationStride_[0],
+				    dstStride0,
 				    destination->plane(1).data(),
-				    destinationStride_[1],
+				    dstStride1,
 				    destinationSize_.width,
 				    destinationSize_.height,
-				    libyuv::FilterMode::kFilterBilinear);
+				    libyuv::FilterMode::kFilterLinear);
+
+	syncDmaBuf(source, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+
 	if (ret) {
 		LOG(YUV, Error) << "Failed NV12 scaling: " << ret;
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
@@ -112,15 +145,25 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
 			<< sourceLength_[1] << "}";
 		return false;
 	}
-	if (destination.plane(0).size() < destinationLength_[0] ||
-	    destination.plane(1).size() < destinationLength_[1]) {
+
+	const uint32_t dstStride0 = destination.stride(0)
+					    ? destination.stride(0)
+					    : destinationStride_[0];
+	const uint32_t dstStride1 = destination.stride(1)
+					    ? destination.stride(1)
+					    : destinationStride_[1];
+	const size_t minDst0 = static_cast<size_t>(dstStride0) * destinationSize_.height;
+	const size_t minDst1 = static_cast<size_t>(dstStride1) * ((destinationSize_.height + 1) / 2);
+
+	if (destination.plane(0).size() < minDst0 ||
+	    destination.plane(1).size() < minDst1) {
 		LOG(YUV, Error)
 			<< "The destination planes lengths are too small, actual size: {"
 			<< destination.plane(0).size() << ", "
 			<< destination.plane(1).size()
 			<< "}, expected size: {"
-			<< sourceLength_[0] << ", "
-			<< sourceLength_[1] << "}";
+			<< minDst0 << ", "
+			<< minDst1 << "}";
 		return false;
 	}
 

@@ -78,7 +78,7 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 	std::vector<FrameBuffer::Plane> planes(numPlanes);
 	size_t totalSize = 0;
 	for (unsigned int i = 0; i < numPlanes; ++i) {
-		const unsigned int stride = info.stride(size.width, i, 128);
+		const unsigned int stride = info.stride(size.width, i, 64);
 		const size_t planeSize = info.planeSize(size.height, i, stride);
 
 		planes[i].offset = totalSize;

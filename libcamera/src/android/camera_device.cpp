@@ -810,6 +810,73 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		streamConfigs.push_back(std::move(streamConfig));
 	}
 
+	/*
+	 * Some pipeline handlers (e.g. SimplePipelineHandler with SoftwareIsp)
+	 * support only a single output stream. If multiple non-JPEG streams
+	 * with different sizes/formats were requested (e.g. Preview + Video),
+	 * probe whether libcamera accepts them together. If not, collapse all
+	 * non-JPEG streams onto the single largest stream as Direct and mark
+	 * the rest as Mapped so PostProcessorYuv produces them.
+	 */
+	if (streamConfigs.size() > 1) {
+		bool multiStreamOk = false;
+		std::unique_ptr<CameraConfiguration> probe =
+			camera_->generateConfiguration();
+		if (probe) {
+			for (const Camera3StreamConfig &cfg : streamConfigs)
+				probe->addConfiguration(cfg.config);
+			const CameraConfiguration::Status st = probe->validate();
+			multiStreamOk = (st == CameraConfiguration::Valid &&
+					 probe->size() == streamConfigs.size());
+			if (!multiStreamOk && st == CameraConfiguration::Adjusted &&
+			    probe->size() == streamConfigs.size()) {
+				multiStreamOk = true;
+				for (size_t i = 0; i < streamConfigs.size(); ++i) {
+					if ((*probe)[i].size != streamConfigs[i].config.size ||
+					    (*probe)[i].pixelFormat != streamConfigs[i].config.pixelFormat) {
+						multiStreamOk = false;
+						break;
+					}
+				}
+			}
+		}
+
+		if (!multiStreamOk) {
+			size_t bestIdx = 0;
+			uint64_t bestArea = 0;
+			for (size_t i = 0; i < streamConfigs.size(); ++i) {
+				const Size &sz = streamConfigs[i].config.size;
+				const uint64_t area = static_cast<uint64_t>(sz.width) * sz.height;
+				if (area > bestArea) {
+					bestArea = area;
+					bestIdx = i;
+				}
+			}
+
+			Camera3StreamConfig collapsed = std::move(streamConfigs[bestIdx]);
+			collapsed.streams[0].stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
+
+			for (size_t i = 0; i < streamConfigs.size(); ++i) {
+				if (i == bestIdx)
+					continue;
+				for (auto &entry : streamConfigs[i].streams) {
+					entry.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
+					collapsed.streams.push_back(
+						{ entry.stream, CameraStream::Type::Mapped });
+					LOG(HAL, Info)
+						<< "Single-stream pipeline: mapping "
+						<< entry.stream->width << "x"
+						<< entry.stream->height
+						<< " stream onto Direct "
+						<< collapsed.config.size;
+				}
+			}
+
+			streamConfigs.clear();
+			streamConfigs.push_back(std::move(collapsed));
+		}
+	}
+
 	/* Now handle the MJPEG streams, adding a new stream if required. */
 	if (jpegStream) {
 		CameraStream::Type type;
