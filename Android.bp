@@ -1,0 +1,11 @@
+// G0345D vendor prebuilts.
+
+cc_prebuilt_library_shared {
+    name: "nfc_nci.gree.default",
+    proprietary: true,
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/hw/nfc_nci.gree.default.so"],
+}
