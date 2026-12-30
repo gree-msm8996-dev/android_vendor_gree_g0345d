@@ -190,9 +190,13 @@ int IPASoftIsp::init(const IPASettings &settings,
 			    static_cast<int64_t>(maxFrameDuration));
 	context_.ctrlMap[&controls::ExposureValue] =
 		ControlInfo(-6.0f, 6.0f, 0.0f);
-	if (sensorControls.find(V4L2_CID_FOCUS_ABSOLUTE) != sensorControls.end())
-		context_.ctrlMap[&controls::LensPosition] =
-			ControlInfo(0.0f, 10.0f, 3.03f);
+	/*
+	 * Advertise LensPosition for all cameras: the rear IMX362 has its VCM
+	 * control on the sensor subdev, while the front IMX268 uses a
+	 * separate DW9714 lens subdev discovered as an ancillary entity.
+	 */
+	context_.ctrlMap[&controls::LensPosition] =
+		ControlInfo(0.0f, 10.0f, 3.03f);
 
 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
