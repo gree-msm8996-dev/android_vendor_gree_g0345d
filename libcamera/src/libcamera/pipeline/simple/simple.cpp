@@ -36,6 +36,7 @@
 
 #include "libcamera/internal/camera.h"
 #include "libcamera/internal/camera_manager.h"
+#include "libcamera/internal/camera_lens.h"
 #include "libcamera/internal/camera_sensor.h"
 #include "libcamera/internal/camera_sensor_properties.h"
 #include "libcamera/internal/converter.h"
@@ -1849,6 +1850,33 @@ data->frameInfo_.create(request, !!data->swIsp_);
 				LOG(SimplePipeline, Debug)
 					<< "Failed to set lens position " << *lensPosition
 					<< ": " << ret;
+		} else if (CameraLens *lens = data->sensor_->focusLens()) {
+			const auto &lensIt = lens->controls().find(V4L2_CID_FOCUS_ABSOLUTE);
+			if (lensIt != lens->controls().end()) {
+				int32_t min = lensIt->second.min().get<int32_t>();
+				int32_t max = lensIt->second.max().get<int32_t>();
+				float norm = std::clamp(*lensPosition / 10.0f, 0.0f, 1.0f);
+				int32_t value = min + static_cast<int32_t>(
+					std::lround(norm * (max - min)));
+				/*
+				 * G0345D front IMX268 DW9714 calibration: the
+				 * maximum focus distance (far end) is reached
+				 * at OpenCamera MF display 0.36 m (diopter
+				 * ~2.80, raw 286). Clamp farther requests to
+				 * this position.
+				 */
+				constexpr float kFrontMaxFocusDistance = 2.80f;
+				int32_t infinity = min + static_cast<int32_t>(
+					std::lround(std::clamp(kFrontMaxFocusDistance / 10.0f,
+							       0.0f, 1.0f) * (max - min)));
+				value = std::clamp(value, infinity, max);
+				int ret = lens->setFocusPosition(value);
+				if (ret < 0)
+					LOG(SimplePipeline, Debug)
+						<< "Failed to set focus lens position "
+						<< *lensPosition << " (raw " << value
+						<< "): " << ret;
+			}
 		}
 	}
 
