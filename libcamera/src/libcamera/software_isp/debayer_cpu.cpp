@@ -1645,7 +1645,13 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		int outFdUV = allowDmabufZc ? output->planes()[1].fd.get() : -1;
 		unsigned int outOffUV = allowDmabufZc ? output->planes()[1].offset : 0;
 
-		/* Compute the source crop window for centre digital zoom. */
+		/*
+		 * Use the requested crop region inside the active sensor crop.
+		 * At 1x this covers as much of the active crop as the output
+		 * aspect ratio allows, rather than the old output-sized centre
+		 * window, and at higher zoom ratios it crops around the centre.
+		 * The GPU pass scales the result to the configured output size.
+		 */
 		unsigned int srcX = window_.x;
 		unsigned int srcY = window_.y;
 		unsigned int srcW = window_.width;
@@ -1659,42 +1665,64 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 			int ay1 = std::min(static_cast<int>(scalerCrop.y + scalerCrop.height),
 					   static_cast<int>(activeCrop.y + activeCrop.height));
 			if (ax1 > ax0 && ay1 > ay0) {
-				double relW = static_cast<double>(ax1 - ax0) /
-					      activeCrop.width;
-				double relH = static_cast<double>(ay1 - ay0) /
-					      activeCrop.height;
-				unsigned int w = static_cast<unsigned int>(
-					std::lround(window_.width * relW));
-				unsigned int h = static_cast<unsigned int>(
-					std::lround(window_.height * relH));
-				w = std::clamp(w & ~1u, 2u, window_.width & ~1u);
-				h = std::clamp(h & ~1u, 2u, window_.height & ~1u);
-				double cx = window_.x +
-					((ax0 + ax1) * 0.5 - activeCrop.x) /
-					activeCrop.width * window_.width;
-				double cy = window_.y +
-					((ay0 + ay1) * 0.5 - activeCrop.y) /
-					activeCrop.height * window_.height;
-				long sx = std::lround(cx - w * 0.5);
-				long sy = std::lround(cy - h * 0.5);
-				int maxX = static_cast<int>(window_.x + window_.width) -
-					   static_cast<int>(w);
-				int maxY = static_cast<int>(window_.y + window_.height) -
-					   static_cast<int>(h);
-				sx = std::clamp<long>(sx, window_.x, maxX);
-				sy = std::clamp<long>(sy, window_.y, maxY);
-				sx = window_.x + ((sx - window_.x) & ~1L);
-				sy = window_.y + ((sy - window_.y) & ~1L);
-				if (sx + static_cast<long>(w) > static_cast<long>(window_.x) + window_.width)
-					sx = window_.x + window_.width - w;
-				if (sy + static_cast<long>(h) > static_cast<long>(window_.y) + window_.height)
-					sy = window_.y + window_.height - h;
+				/*
+				 * activeCrop is expressed in sensor active-array
+				 * coordinates while the raw capture frame uses
+				 * the sensor output size (e.g. 2x2 binned
+				 * 2016x1512 for a 4032x3024 active crop).
+				 */
+				double scaleX = static_cast<double>(eglInW_) /
+						activeCrop.width;
+				double scaleY = static_cast<double>(eglInH_) /
+						activeCrop.height;
+				int ix0 = std::clamp<int>(
+					std::lround((ax0 - activeCrop.x) * scaleX),
+					0, static_cast<int>(eglInW_));
+				int iy0 = std::clamp<int>(
+					std::lround((ay0 - activeCrop.y) * scaleY),
+					0, static_cast<int>(eglInH_));
+				int ix1 = std::clamp<int>(
+					std::lround((ax1 - activeCrop.x) * scaleX),
+					0, static_cast<int>(eglInW_));
+				int iy1 = std::clamp<int>(
+					std::lround((ay1 - activeCrop.y) * scaleY),
+					0, static_cast<int>(eglInH_));
+				if (ix1 <= ix0 || iy1 <= iy0)
+					goto crop_done;
+				unsigned int ew = static_cast<unsigned int>(ix1 - ix0);
+				unsigned int eh = static_cast<unsigned int>(iy1 - iy0);
+				double outAspect = static_cast<double>(window_.width) /
+						   window_.height;
+				unsigned int w = ew;
+				unsigned int h = eh;
+				if (static_cast<double>(w) / h > outAspect)
+					w = static_cast<unsigned int>(
+						std::lround(h * outAspect));
+				else
+					h = static_cast<unsigned int>(
+						std::lround(w / outAspect));
+				w = std::clamp(w & ~1u, 2u, ew & ~1u);
+				h = std::clamp(h & ~1u, 2u, eh & ~1u);
+
+				long sx = ix0 + (static_cast<int>(ew) - static_cast<int>(w)) / 2;
+				long sy = iy0 + (static_cast<int>(eh) - static_cast<int>(h)) / 2;
+				sx &= ~1L;
+				sy &= ~1L;
+				long maxX = static_cast<long>(ix1) - w;
+				long maxY = static_cast<long>(iy1) - h;
+				sx = std::clamp<long>(sx, ix0, maxX);
+				sy = std::clamp<long>(sy, iy0, maxY);
+				if (sx < ix0)
+					sx = ix0;
+				if (sy < iy0)
+					sy = iy0;
 				srcX = static_cast<unsigned int>(sx);
 				srcY = static_cast<unsigned int>(sy);
 				srcW = w;
 				srcH = h;
 			}
 		}
+crop_done:
 
 		gpuDone = egl_.process(in.planes()[0].data(), inputConfig_.stride,
 				       eglInW_, eglInH_,
