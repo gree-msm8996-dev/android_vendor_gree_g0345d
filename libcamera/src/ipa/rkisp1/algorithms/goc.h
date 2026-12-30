@@ -9,6 +9,11 @@
 
 #include "algorithm.h"
 
+#include <linux/rkisp1-config.h>
+
+#include <libipa/fixedpoint.h>
+#include <libipa/gamma.h>
+
 namespace libcamera {
 
 namespace ipa::rkisp1::algorithms {
@@ -19,7 +24,7 @@ public:
 	GammaOutCorrection() = default;
 	~GammaOutCorrection() = default;
 
-	int init(IPAContext &context, const YamlObject &tuningData) override;
+	int init(IPAContext &context, const ValueNode &tuningData) override;
 	int configure(IPAContext &context,
 		      const IPACameraSensorInfo &configInfo) override;
 	void queueRequest(IPAContext &context,
@@ -35,7 +40,7 @@ public:
 		     ControlList &metadata) override;
 
 private:
-	float defaultGamma_;
+	GammaAlgorithm<RKISP1_CIF_ISP_GAMMA_OUT_MAX_SAMPLES_V10, UQ<0, 10>> gammaAlgo_;
 };
 
 } /* namespace ipa::rkisp1::algorithms */

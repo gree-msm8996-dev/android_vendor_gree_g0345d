@@ -126,6 +126,8 @@ int CamApp::parseOptions(int argc, char *argv[])
 			 ArgumentRequired, "camera", true);
 	parser.addOption(OptHelp, OptionNone, "Display this help message",
 			 "help");
+	parser.addOption(OptVersion, OptionNone, "Display libcamera version information",
+			 "version");
 	parser.addOption(OptInfo, OptionNone,
 			 "Display information about stream(s)", "info");
 	parser.addOption(OptList, OptionNone, "List all cameras", "list");
@@ -195,6 +197,12 @@ int CamApp::parseOptions(int argc, char *argv[])
 	if (options_.empty() || options_.isSet(OptHelp)) {
 		parser.usage();
 		return options_.empty() ? -EINVAL : -EINTR;
+	}
+
+	if (options_.isSet(OptVersion)) {
+		const std::string &version = CameraManager::version();
+		std::cout << "libcamera version " << version << std::endl;
+		return -EINTR;
 	}
 
 	return 0;
@@ -324,15 +332,15 @@ std::string CamApp::cameraName(const Camera *camera)
 	const auto &location = props.get(properties::Location);
 	if (location) {
 		switch (*location) {
-		case properties::CameraLocationFront:
+		case properties::LocationFront:
 			addModel = false;
 			name = "Internal front camera ";
 			break;
-		case properties::CameraLocationBack:
+		case properties::LocationBack:
 			addModel = false;
 			name = "Internal back camera ";
 			break;
-		case properties::CameraLocationExternal:
+		case properties::LocationExternal:
 			name = "External camera ";
 			break;
 		}

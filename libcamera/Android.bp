@@ -272,27 +272,27 @@ genrule {
     export_include_dirs: [".", "include"],
 }
 
-// soft.mojom -> soft_ipa_{interface,serializer,proxy}.h and soft_ipa_proxy.cpp
+// softisp.mojom -> softisp_ipa_{interface,serializer,proxy}.h and softisp_ipa_proxy.cpp
 genrule {
-    name: "lcam_soft_ipa_module",
+    name: "lcam_softisp_ipa_module",
     srcs: [
         "include/libcamera/ipa/core.mojom",
-        "include/libcamera/ipa/soft.mojom",
+        "include/libcamera/ipa/softisp.mojom",
     ],
     tools: ["libcamera_ipc_parser_host"],
     cmd: "$(location libcamera_ipc_parser_host)" +
         " --output-root $(genDir)" +
         " --input-root ./external/libcamera-upstream" +
         " --mojoms $(location include/libcamera/ipa/core.mojom)" +
-        " $(location include/libcamera/ipa/soft.mojom)",
-    out: ["include/libcamera/ipa/soft.mojom-module"],
+        " $(location include/libcamera/ipa/softisp.mojom)",
+    out: ["include/libcamera/ipa/softisp.mojom-module"],
     export_include_dirs: [".", "include"],
 }
 
 genrule {
-    name: "lcam_soft_ipa_interface_h",
+    name: "lcam_softisp_ipa_interface_h",
     srcs: [
-        ":lcam_soft_ipa_module",
+        ":lcam_softisp_ipa_module",
         ":lcam_mojom_templates",
     ],
     tools: ["libcamera_ipc_generate_host"],
@@ -301,16 +301,16 @@ genrule {
         " generate -g libcamera" +
         " --bytecode_path $(location :lcam_mojom_templates)" +
         " --libcamera_generate_header" +
-        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_interface.h" +
-        " $(location :lcam_soft_ipa_module)",
-    out: ["include/libcamera/ipa/soft_ipa_interface.h"],
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/softisp_ipa_interface.h" +
+        " $(location :lcam_softisp_ipa_module)",
+    out: ["include/libcamera/ipa/softisp_ipa_interface.h"],
     export_include_dirs: [".", "include"],
 }
 
 genrule {
-    name: "lcam_soft_ipa_serializer_h",
+    name: "lcam_softisp_ipa_serializer_h",
     srcs: [
-        ":lcam_soft_ipa_module",
+        ":lcam_softisp_ipa_module",
         ":lcam_mojom_templates",
     ],
     tools: ["libcamera_ipc_generate_host"],
@@ -319,16 +319,16 @@ genrule {
         " generate -g libcamera" +
         " --bytecode_path $(location :lcam_mojom_templates)" +
         " --libcamera_generate_serializer" +
-        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_serializer.h" +
-        " $(location :lcam_soft_ipa_module)",
-    out: ["include/libcamera/ipa/soft_ipa_serializer.h"],
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/softisp_ipa_serializer.h" +
+        " $(location :lcam_softisp_ipa_module)",
+    out: ["include/libcamera/ipa/softisp_ipa_serializer.h"],
     export_include_dirs: [".", "include"],
 }
 
 genrule {
-    name: "lcam_soft_ipa_proxy_h",
+    name: "lcam_softisp_ipa_proxy_h",
     srcs: [
-        ":lcam_soft_ipa_module",
+        ":lcam_softisp_ipa_module",
         ":lcam_mojom_templates",
     ],
     tools: ["libcamera_ipc_generate_host"],
@@ -337,16 +337,16 @@ genrule {
         " generate -g libcamera" +
         " --bytecode_path $(location :lcam_mojom_templates)" +
         " --libcamera_generate_proxy_h" +
-        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_proxy.h" +
-        " $(location :lcam_soft_ipa_module)",
-    out: ["include/libcamera/ipa/soft_ipa_proxy.h"],
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/softisp_ipa_proxy.h" +
+        " $(location :lcam_softisp_ipa_module)",
+    out: ["include/libcamera/ipa/softisp_ipa_proxy.h"],
     export_include_dirs: [".", "include"],
 }
 
 genrule {
-    name: "lcam_soft_ipa_proxy_cpp",
+    name: "lcam_softisp_ipa_proxy_cpp",
     srcs: [
-        ":lcam_soft_ipa_module",
+        ":lcam_softisp_ipa_module",
         ":lcam_mojom_templates",
     ],
     tools: ["libcamera_ipc_generate_host"],
@@ -355,9 +355,9 @@ genrule {
         " generate -g libcamera" +
         " --bytecode_path $(location :lcam_mojom_templates)" +
         " --libcamera_generate_proxy_cpp" +
-        " --libcamera_output_path=$(genDir)/src/libcamera/soft_ipa_proxy.cpp" +
-        " $(location :lcam_soft_ipa_module)",
-    out: ["src/libcamera/soft_ipa_proxy.cpp"],
+        " --libcamera_output_path=$(genDir)/src/libcamera/softisp_ipa_proxy.cpp" +
+        " $(location :lcam_softisp_ipa_module)",
+    out: ["src/libcamera/softisp_ipa_proxy.cpp"],
     export_include_dirs: ["."],
 }
 
@@ -368,7 +368,7 @@ genrule {
 cc_defaults {
     name: "libcamera_upstream_defaults",
     vendor: true,
-    cpp_std: "c++17",
+    cpp_std: "c++20",
     rtti: true,
     header_libs: [
         "libcamera_upstream_headers",
@@ -420,9 +420,9 @@ cc_defaults {
         "lcam_tracepoints_h",
         "lcam_core_ipa_interface_h",
         "lcam_core_ipa_serializer_h",
-        "lcam_soft_ipa_interface_h",
-        "lcam_soft_ipa_serializer_h",
-        "lcam_soft_ipa_proxy_h",
+        "lcam_softisp_ipa_interface_h",
+        "lcam_softisp_ipa_serializer_h",
+        "lcam_softisp_ipa_proxy_h",
     ],
     header_libs: [
         "libcamera_upstream_version_header",
@@ -510,7 +510,7 @@ cc_library_shared {
         "soong/version.cpp",
         ":lcam_control_ids_cpp",
         ":lcam_property_ids_cpp",
-        ":lcam_soft_ipa_proxy_cpp",
+        ":lcam_softisp_ipa_proxy_cpp",
         // internal
         "src/libcamera/bayer_format.cpp",
         "src/libcamera/byte_stream_buffer.cpp",
@@ -528,6 +528,7 @@ cc_library_shared {
         "src/libcamera/formats.cpp",
         "src/libcamera/global_configuration.cpp",
         "src/libcamera/ipa_controls.cpp",
+        "src/libcamera/value_node.cpp",
         "src/libcamera/ipa_data_serializer.cpp",
         "src/libcamera/ipa_interface.cpp",
         "src/libcamera/ipa_manager.cpp",
@@ -568,7 +569,8 @@ cc_library_shared {
         // software ISP
         "src/libcamera/software_isp/debayer.cpp",
         "src/libcamera/software_isp/debayer_cpu.cpp",
-        "src/libcamera/software_isp/debayer_egl.cpp",
+        "src/libcamera/software_isp/benchmark.cpp",
+        "src/libcamera/software_isp/debayer_gles.cpp",
         "src/libcamera/software_isp/software_isp.cpp",
         "src/libcamera/software_isp/swstats_cpu.cpp",
     ],
@@ -610,7 +612,7 @@ cc_library_static {
 }
 
 //
-// ipa_soft_simple.so (software ISP IPA module)
+// ipa_soft_simple.so (software ISP IPA module, upstream softisp)
 //
 
 cc_library_shared {
@@ -623,7 +625,7 @@ cc_library_shared {
     local_include_dirs: [
         "include",
         "src/ipa",
-        "src/ipa/simple",
+        "src/ipa/softisp",
         "src/libcamera",
     ],
     shared_libs: [
@@ -634,14 +636,14 @@ cc_library_shared {
         "libipa",
     ],
     srcs: [
-        "src/ipa/simple/ipa_context.cpp",
-        "src/ipa/simple/soft_simple.cpp",
-        "src/ipa/simple/algorithms/agc.cpp",
-        "src/ipa/simple/algorithms/awb.cpp",
-        "src/ipa/simple/algorithms/blc.cpp",
-        "src/ipa/simple/algorithms/ccm.cpp",
-        "src/ipa/simple/algorithms/lsc.cpp",
-        "src/ipa/simple/algorithms/lut.cpp",
+        "src/ipa/softisp/ipa_context.cpp",
+        "src/ipa/softisp/softisp.cpp",
+        "src/ipa/softisp/algorithms/agc.cpp",
+        "src/ipa/softisp/algorithms/awb.cpp",
+        "src/ipa/softisp/algorithms/blc.cpp",
+        "src/ipa/softisp/algorithms/ccm.cpp",
+        "src/ipa/softisp/algorithms/lsc.cpp",
+        "src/ipa/softisp/algorithms/lut.cpp",
     ],
 }
 
@@ -755,20 +757,20 @@ prebuilt_etc {
 
 // IPA tuning data: ipa_proxy.cpp looks for
 // <IPA_CONFIG_DIR>/<ipa module name>/<tuning file>, i.e.
-// /vendor/etc/camera/libcamera/ipa/simple/uncalibrated.yaml.
+// /vendor/etc/camera/libcamera/ipa/softisp/uncalibrated.yaml.
 // Without it the soft ISP fails to init and the HAL exposes no camera.
 prebuilt_etc {
     name: "libcamera_ipa_soft_simple_yaml",
     vendor: true,
     srcs: [
-        "src/ipa/simple/data/uncalibrated.yaml",
-        "src/ipa/simple/data/m02_f_ov16a1q.yaml",
-        "src/ipa/simple/data/ov8856.yaml",
-        "src/ipa/simple/data/gc02m1.yaml",
-        "src/ipa/simple/data/ov08a10.yaml",
-        "src/ipa/simple/data/ov48b2q.yaml",
-        "src/ipa/simple/data/imx268.yaml",
-        "src/ipa/simple/data/imx362.yaml",
+        "src/ipa/softisp/data/uncalibrated.yaml",
+        "src/ipa/softisp/data/m02_f_ov16a1q.yaml",
+        "src/ipa/softisp/data/ov8856.yaml",
+        "src/ipa/softisp/data/gc02m1.yaml",
+        "src/ipa/softisp/data/ov08a10.yaml",
+        "src/ipa/softisp/data/ov48b2q.yaml",
+        "src/ipa/softisp/data/imx268.yaml",
+        "src/ipa/softisp/data/imx362.yaml",
     ],
-    sub_dir: "camera/libcamera/ipa/simple",
+    sub_dir: "camera/libcamera/ipa/softisp",
 }

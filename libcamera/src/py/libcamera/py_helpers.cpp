@@ -3,13 +3,13 @@
  * Copyright (C) 2022, Tomi Valkeinen <tomi.valkeinen@ideasonboard.com>
  */
 
-#include "py_helpers.h"
-
-#include <libcamera/libcamera.h>
-
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
+
+#include "py_helpers.h"
+
+#include <libcamera/libcamera.h>
 
 namespace py = pybind11;
 
@@ -66,7 +66,7 @@ static ControlValue controlValueMaybeArray(const py::object &ob)
 {
 	if (py::isinstance<py::list>(ob) || py::isinstance<py::tuple>(ob)) {
 		std::vector<T> vec = ob.cast<std::vector<T>>();
-		return ControlValue(Span<const T>(vec));
+		return ControlValue(std::span<const T>(vec));
 	}
 
 	return ControlValue(ob.cast<T>());

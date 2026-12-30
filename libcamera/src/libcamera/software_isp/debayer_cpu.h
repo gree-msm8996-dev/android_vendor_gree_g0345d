@@ -18,26 +18,24 @@
 #include <thread>
 #include <vector>
 
-#include <libcamera/base/object.h>
 
 #include "libcamera/internal/bayer_format.h"
-#include "libcamera/internal/global_configuration.h"
 
 #include "debayer.h"
-#include "debayer_egl.h"
-#include "swstats_cpu.h"
+#include "debayer_gles.h"
+#include "libcamera/internal/software_isp/swstats_cpu.h"
 
 namespace libcamera {
 
-class DebayerCpu : public Debayer, public Object
+class DebayerCpu : public Debayer
 {
 public:
-	DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const GlobalConfiguration &configuration);
+	DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm);
 	~DebayerCpu();
 
 	int configure(const StreamConfiguration &inputCfg,
-		      const std::vector<std::reference_wrapper<StreamConfiguration>> &outputCfgs,
-		      bool ccmEnabled);
+		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+		      bool ccmEnabled, bool lscEnabled) override;
 	Size patternSize(PixelFormat inputFormat);
 	std::vector<PixelFormat> formats(PixelFormat input);
 	std::tuple<unsigned int, unsigned int>
@@ -57,7 +55,6 @@ public:
 	 *
 	 * \return The output frame size
 	 */
-	unsigned int frameSize() { return outputConfig_.frameSize; }
 
 private:
 	/**
@@ -115,20 +112,6 @@ private:
 	template<bool addAlphaByte, bool ccmEnabled>
 	void debayer10P_RGRG_BGR888(uint8_t *dst, const uint8_t *src[]);
 
-	struct DebayerInputConfig {
-		Size patternSize;
-		unsigned int bpp; /* Memory used per pixel, not precision */
-		unsigned int stride;
-		std::vector<PixelFormat> outputFormats;
-	};
-
-	struct DebayerOutputConfig {
-		unsigned int bpp; /* Memory used per pixel, not precision */
-		unsigned int stride;
-		unsigned int frameSize;
-		bool yuv420; /* NV12/NV21: Y plane followed by interleaved chroma */
-		bool swapCbCr; /* NV21 instead of NV12 */
-	};
 
 	int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
 	int getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config);
@@ -191,8 +174,6 @@ private:
 	debayerFn debayer2_;
 	debayerFn debayer3_;
 	Rectangle window_;
-	DebayerInputConfig inputConfig_;
-	DebayerOutputConfig outputConfig_;
 	std::unique_ptr<SwStatsCpu> stats_;
 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
 	/* RGB output lines of the last two output rows, used for the NV12/NV21 chroma */
@@ -204,7 +185,6 @@ private:
 	unsigned int lineBufferIndex_;
 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
 	bool enableInputMemcpy_;
-	bool swapRedBlueGains_;
 	unsigned int encounteredFrames_;
 	int64_t frameProcessTime_;
 	unsigned int skipBeforeMeasure_ = 30;
@@ -244,7 +224,7 @@ private:
 	unsigned int poolBandEnd_[kNumBands] = {};
 	unsigned int perfCount_ = 0;
 	int64_t perfTimeNs_ = 0;
-	DebayerEGL egl_;
+	DebayerGles egl_;
 	unsigned int eglInW_ = 0;
 	unsigned int eglInH_ = 0;
 	int eglPhaseX_ = 0;

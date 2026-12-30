@@ -26,6 +26,7 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <span>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -384,13 +385,13 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 
 	if (location) {
 		switch (*location) {
-		case properties::CameraLocationFront:
+		case properties::LocationFront:
 			firmwareFacing = CAMERA_FACING_FRONT;
 			break;
-		case properties::CameraLocationBack:
+		case properties::LocationBack:
 			firmwareFacing = CAMERA_FACING_BACK;
 			break;
-		case properties::CameraLocationExternal:
+		case properties::LocationExternal:
 			firmwareFacing = CAMERA_FACING_EXTERNAL;
 			break;
 		}
@@ -2028,7 +2029,7 @@ void CameraDevice::processLiveFrame(Request *request)
 	const StreamConfiguration &cfg = selected->configuration();
 	const unsigned int width = cfg.size.width;
 	const unsigned int height = cfg.size.height;
-	const Span<uint8_t> &yPlane = mapped.planes()[0];
+	const std::span<uint8_t> &yPlane = mapped.planes()[0];
 	const uint8_t *yData = yPlane.data();
 	unsigned int stride = cfg.stride ? cfg.stride : yPlane.size() / height;
 	if (!yData || stride == 0)

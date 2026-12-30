@@ -46,6 +46,9 @@ static const struct {
 
 	/* Monochrome */
 	{ GST_VIDEO_FORMAT_GRAY8, formats::R8 },
+#if GST_CHECK_VERSION(1, 26, 0)
+	{ GST_VIDEO_FORMAT_GRAY10_LE16, formats::R10 },
+#endif
 	{ GST_VIDEO_FORMAT_GRAY16_LE, formats::R16 },
 
 	/* RGB16 */
@@ -749,10 +752,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 	switch (value.type()) {
 	case ControlTypeBool:
 		if (is_array) {
-			Span<const bool> data = value.get<Span<const bool>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const bool>>()) {
 				g_value_init(&x, type);
-				g_value_set_boolean(&x, *it);
+				g_value_set_boolean(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -762,10 +764,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeByte:
 		if (is_array) {
-			Span<const uint8_t> data = value.get<Span<const uint8_t>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const uint8_t>>()) {
 				g_value_init(&x, type);
-				g_value_set_uint(&x, *it);
+				g_value_set_uint(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -775,10 +776,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeUnsigned16:
 		if (is_array) {
-			Span<const uint16_t> data = value.get<Span<const uint16_t>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const uint16_t>>()) {
 				g_value_init(&x, type);
-				g_value_set_uint(&x, *it);
+				g_value_set_uint(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -788,10 +788,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeUnsigned32:
 		if (is_array) {
-			Span<const uint32_t> data = value.get<Span<const uint32_t>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const uint32_t>>()) {
 				g_value_init(&x, type);
-				g_value_set_uint(&x, *it);
+				g_value_set_uint(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -801,10 +800,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeInteger32:
 		if (is_array) {
-			Span<const int32_t> data = value.get<Span<const int32_t>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const int32_t>>()) {
 				g_value_init(&x, type);
-				g_value_set_int(&x, *it);
+				g_value_set_int(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -827,10 +825,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeInteger64:
 		if (is_array) {
-			Span<const int64_t> data = value.get<Span<const int64_t>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const int64_t>>()) {
 				g_value_init(&x, type);
-				g_value_set_int64(&x, *it);
+				g_value_set_int64(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -840,10 +837,9 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeFloat:
 		if (is_array) {
-			Span<const float> data = value.get<Span<const float>>();
-			for (auto it = data.begin(); it != data.end(); ++it) {
+			for (const auto &item : value.get<std::span<const float>>()) {
 				g_value_init(&x, type);
-				g_value_set_float(&x, *it);
+				g_value_set_float(&x, item);
 				gst_value_array_append_and_take_value(&v, &x);
 			}
 		} else {
@@ -862,27 +858,24 @@ int gst_libcamera_set_structure_field(GstStructure *structure, const ControlId *
 		break;
 	case ControlTypeSize:
 		if (is_array) {
-			Span<const Size> data = value.get<Span<const Size>>();
-			for (auto it = data.begin(); it != data.end(); ++it)
-				gst_libcamera_gvalue_set_size(&v, *it);
+			for (const auto &item : value.get<std::span<const Size>>())
+				gst_libcamera_gvalue_set_size(&v, item);
 		} else {
 			gst_libcamera_gvalue_set_size(&v, value.get<const Size>());
 		}
 		break;
 	case ControlTypePoint:
 		if (is_array) {
-			Span<const Point> data = value.get<Span<const Point>>();
-			for (auto it = data.begin(); it != data.end(); ++it)
-				gst_libcamera_gvalue_set_point(&v, *it);
+			for (const auto &item : value.get<std::span<const Point>>())
+				gst_libcamera_gvalue_set_point(&v, item);
 		} else {
 			gst_libcamera_gvalue_set_point(&v, value.get<const Point>());
 		}
 		break;
 	case ControlTypeRectangle:
 		if (is_array) {
-			Span<const Rectangle> data = value.get<Span<const Rectangle>>();
-			for (auto it = data.begin(); it != data.end(); ++it)
-				gst_libcamera_gvalue_set_rectangle(&v, *it);
+			for (const auto &item : value.get<std::span<const Rectangle>>())
+				gst_libcamera_gvalue_set_rectangle(&v, item);
 		} else {
 			gst_libcamera_gvalue_set_rectangle(&v, value.get<const Rectangle>());
 		}
