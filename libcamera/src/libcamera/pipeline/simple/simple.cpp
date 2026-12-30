@@ -1299,8 +1299,33 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
 		    captureSize.width >= maxRawStreamSize.width &&
 		    captureSize.height >= maxRawStreamSize.height) {
-			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
-			    (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
+			/*
+			 * Prefer a sensor mode whose aspect ratio matches the
+			 * requested streams. Modes with a different aspect can
+			 * have a much smaller field of view (for example the
+			 * native 1920x1080 crop on IMX362 covers only the
+			 * centre of the pixel array, while 2016x1512 uses the
+			 * full binned array).
+			 */
+			auto aspectMatches = [](const Size &a, const Size &b) {
+				if (!a.width || !a.height || !b.width || !b.height)
+					return false;
+				int64_t lhs = static_cast<int64_t>(a.width) * b.height;
+				int64_t rhs = static_cast<int64_t>(b.width) * a.height;
+				int64_t diff = lhs > rhs ? lhs - rhs : rhs - lhs;
+				int64_t maxVal = std::max(lhs, rhs);
+				return diff * 100 <= maxVal * 4;
+			};
+			bool newAspect = aspectMatches(captureSize, maxProcessedStreamSize);
+			bool curAspect = pipeConfig_ &&
+					 aspectMatches(pipeConfig_->captureSize,
+						       maxProcessedStreamSize);
+			if (!pipeConfig_ ||
+			    (newAspect && !curAspect) ||
+			    (newAspect == curAspect &&
+			     (captureSize < pipeConfig_->captureSize ||
+			      (captureSize <= pipeConfig_->captureSize &&
+			       !curCfgPacked && newCfgPacked))))
 				pipeConfig_ = pipeConfig;
 		}
 
@@ -1961,18 +1986,23 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 			int32_t min = it->second.min().get<int32_t>();
 			int32_t max = it->second.max().get<int32_t>();
 			float norm = std::clamp(*lensPosition / 10.0f, 0.0f, 1.0f);
+			int32_t value = min +
+					static_cast<int32_t>(std::lround(norm * (max - min)));
 			/*
-			 * IMX362 BU63165: DAC 531 is the factory infinity
-			 * position (the kernel default). Values below it are
-			 * mechanical over-travel beyond infinity, so map
-			 * Android's 0 dioptre (infinity) to 531 rather than
-			 * the raw control minimum 400.
+			 * G0345D IMX362 VCM calibration: the farthest focus
+			 * (infinity) is reached at OpenCamera MF display
+			 * 0.60 m, i.e. diopter 1.67, which maps to raw DAC
+			 * 463 on the 400..780 range. Clamp smaller requests
+			 * to the calibrated infinity position so Android
+			 * focus distance 0 and the far end of AF scans stop
+			 * at true infinity instead of driving the lens past
+			 * it.
 			 */
-			int32_t infinity = min;
-			if (data->sensor_->model() == "imx362")
-				infinity = std::clamp(531, min, max);
-			int32_t value = infinity +
-					static_cast<int32_t>(std::lround(norm * (max - infinity)));
+			constexpr float kInfinityLensPosition = 1.67f;
+			int32_t infinity = min + static_cast<int32_t>(
+				std::lround(std::clamp(kInfinityLensPosition / 10.0f,
+						       0.0f, 1.0f) * (max - min)));
+			value = std::clamp(value, infinity, max);
 			ControlList ctrls(data->sensor_->controls());
 			ctrls.set(V4L2_CID_FOCUS_ABSOLUTE, value);
 			int ret = data->sensor_->setControls(&ctrls);
