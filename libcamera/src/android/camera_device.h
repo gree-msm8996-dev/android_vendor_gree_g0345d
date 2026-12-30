@@ -112,6 +112,7 @@ private:
 	void notifyError(uint32_t frameNumber, camera3_stream_t *stream,
 			 camera3_error_msg_code code) const;
 	int processControls(Camera3RequestDescriptor *descriptor);
+	libcamera::Rectangle getScalerCrop(const CameraMetadata &settings) const;
 	void processLiveFrame(libcamera::Request *request);
 	bool captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 				camera3_capture_request_t *camera3Request);

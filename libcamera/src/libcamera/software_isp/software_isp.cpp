@@ -256,9 +256,13 @@ SoftwareIsp::strideAndFrameSize(const PixelFormat &outputFormat, const Size &siz
  */
 int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 			   const std::vector<std::reference_wrapper<StreamConfiguration>> &outputCfgs,
-			   const ipa::soft::IPAConfigInfo &configInfo)
+			   const ipa::soft::IPAConfigInfo &configInfo,
+			   Rectangle activeCrop)
 {
 	ASSERT(ipa_ && debayer_);
+
+	activeCrop_ = activeCrop;
+	requestCrops_.clear();
 
 	int ret = ipa_->configure(configInfo);
 	if (ret < 0)
@@ -292,8 +296,11 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
  * \param[in] frame The number of the frame which will be processed next
  * \param[in] controls The controls for the \a frame
  */
-void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls)
+void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls,
+			       const Rectangle &crop)
 {
+	requestCrops_[frame] = crop.width && crop.height ? crop : activeCrop_;
+
 	ipa_->queueRequest(frame, controls);
 }
 
@@ -378,6 +385,7 @@ void SoftwareIsp::stop()
 		inputBufferReady.emit(buffer);
 	}
 	queuedInputBuffers_.clear();
+	requestCrops_.clear();
 }
 
 /**
@@ -388,9 +396,17 @@ void SoftwareIsp::stop()
  */
 void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output)
 {
+	Rectangle crop = activeCrop_;
+	auto it = requestCrops_.find(frame);
+	if (it != requestCrops_.end()) {
+		crop = it->second;
+		requestCrops_.erase(it);
+	}
+
 	ipa_->computeParams(frame);
-	debayer_->invokeMethod(&DebayerCpu::process,
-			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+debayer_->invokeMethod(&DebayerCpu::process,
+			       ConnectionTypeQueued, frame, input, output,
+			       debayerParams_, crop, activeCrop_);
 }
 
 void SoftwareIsp::saveIspParams()

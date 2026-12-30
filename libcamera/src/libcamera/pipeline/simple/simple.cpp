@@ -30,6 +30,7 @@
 #include <libcamera/color_space.h>
 #include <libcamera/control_ids.h>
 #include <libcamera/ipa/core_ipa_interface.h>
+#include <libcamera/property_ids.h>
 #include <libcamera/request.h>
 #include <libcamera/stream.h>
 
@@ -367,6 +368,9 @@ public:
 	std::unique_ptr<SoftwareIsp> swIsp_;
 	SimpleFrames frameInfo_;
 
+Rectangle activeArea_;
+	Rectangle activeCrop_;
+	Rectangle scalerCrop_;
 private:
 	void tryPipeline(unsigned int code, const Size &size);
 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
@@ -1484,7 +1488,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	if (ret < 0)
 		return ret;
 
-	/*
+/*
 	 * Refresh the FrameDurationLimits control info for the sensor mode just
 	 * configured. The software IPA computes it once at init time using the
 	 * sensor's default mode, so update it here to let the Android HAL report
@@ -1494,6 +1498,17 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	ret = data->sensor_->sensorInfo(&sensorInfo);
 	if (ret)
 		return ret;
+
+	Rectangle activeArea = sensorInfo.analogCrop;
+	const ControlList &cameraProperties = camera->properties();
+	const auto activeAreas = cameraProperties.get(properties::PixelArrayActiveAreas);
+	if (activeAreas && !activeAreas->empty())
+		activeArea = (*activeAreas)[0];
+
+	data->activeArea_ = activeArea;
+	data->activeCrop_ = sensorInfo.analogCrop;
+	data->properties_.set(properties::ScalerCropMaximum, activeArea);
+	data->scalerCrop_ = activeArea;
 
 	uint64_t minFrameDuration = static_cast<uint64_t>(sensorInfo.minFrameLength) *
 				    sensorInfo.minLineLength;
@@ -1506,6 +1521,25 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	if (frameDuration != data->controlInfo_.end()) {
 		frameDuration->second = ControlInfo(static_cast<int64_t>(minFrameDuration),
 						    static_cast<int64_t>(maxFrameDuration));
+	}
+
+	/*
+	 * Advertise the ScalerCrop control (up to 4x centre digital zoom).
+	 * The Android HAL derives AVAILABLE_MAX_DIGITAL_ZOOM from the
+	 * min/max rectangles of this control.
+	 */
+	if (activeArea.width > 0 && activeArea.height > 0) {
+		Rectangle full = activeArea;
+		unsigned int minW = std::max(2u, full.width / 4);
+		unsigned int minH = std::max(2u, full.height / 4);
+		Rectangle minCrop(full.x + static_cast<int>((full.width - minW) / 2),
+				  full.y + static_cast<int>((full.height - minH) / 2),
+				  minW, minH);
+		ControlInfoMap::Map ctrlMap;
+		for (const auto &[id, info] : data->controlInfo_)
+			ctrlMap[id] = info;
+		ctrlMap[&controls::ScalerCrop] = ControlInfo(minCrop, full, full);
+		data->controlInfo_ = ControlInfoMap(std::move(ctrlMap), controls::controls);
 	}
 
 	/* Configure the video node, taking into account any Bayer pattern change. */
@@ -1573,7 +1607,8 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	} else {
 		ipa::soft::IPAConfigInfo configInfo;
 		configInfo.sensorControls = data->sensor_->controls();
-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo);
+return data->swIsp_->configure(inputCfg, outputCfgs, configInfo,
+					       sensorInfo.analogCrop);
 	}
 }
 
@@ -1719,11 +1754,44 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 		}
 	}
 
-	data->frameInfo_.create(request, !!data->swIsp_);
+data->frameInfo_.create(request, !!data->swIsp_);
+
+	/*
+	 * Map the requested Android active-array crop into the currently
+	 * configured sensor mode's analog crop, keeping the normalised
+	 * position and size. Result metadata still reports the full base crop
+	 * (active array) and the applied zoom ratio is reported by the HAL.
+	 */
+	Rectangle effectiveCrop = data->activeCrop_;
+	const auto &scalerCrop = request->controls().get(controls::ScalerCrop);
+	if (scalerCrop && data->activeArea_.width && data->activeArea_.height &&
+	    data->activeCrop_.width && data->activeCrop_.height) {
+		const Rectangle &req = *scalerCrop;
+		const Rectangle &area = data->activeArea_;
+		const Rectangle &base = data->activeCrop_;
+		double rx0 = std::clamp(static_cast<double>(req.x - area.x) / area.width, 0.0, 1.0);
+		double ry0 = std::clamp(static_cast<double>(req.y - area.y) / area.height, 0.0, 1.0);
+		double rx1 = std::clamp(static_cast<double>(req.x - area.x + static_cast<int>(req.width)) / area.width, 0.0, 1.0);
+		double ry1 = std::clamp(static_cast<double>(req.y - area.y + static_cast<int>(req.height)) / area.height, 0.0, 1.0);
+		unsigned int w = std::max(2u, static_cast<unsigned int>(std::lround(base.width * (rx1 - rx0)))) & ~1u;
+		unsigned int h = std::max(2u, static_cast<unsigned int>(std::lround(base.height * (ry1 - ry0)))) & ~1u;
+		w = std::min(w, base.width & ~1u);
+		h = std::min(h, base.height & ~1u);
+		double cx = (rx0 + rx1) * 0.5;
+		double cy = (ry0 + ry1) * 0.5;
+		int x = base.x + static_cast<int>(std::lround(cx * base.width - w * 0.5));
+		int y = base.y + static_cast<int>(std::lround(cy * base.height - h * 0.5));
+		x = std::clamp(x, base.x,
+			       base.x + static_cast<int>(base.width - w));
+		y = std::clamp(y, base.y,
+			       base.y + static_cast<int>(base.height - h));
+		effectiveCrop = Rectangle{ x, y, w, h };
+	}
 	if (data->useConversion_) {
 		data->conversionQueue_.push({ request, std::move(buffers) });
 		if (data->swIsp_)
-			data->swIsp_->queueRequest(request->sequence(), request->controls());
+			data->swIsp_->queueRequest(request->sequence(),
+						    request->controls(), effectiveCrop);
 	}
 
 	const auto &lensPosition = request->controls().get(controls::LensPosition);
@@ -1733,7 +1801,18 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 			int32_t min = it->second.min().get<int32_t>();
 			int32_t max = it->second.max().get<int32_t>();
 			float norm = std::clamp(*lensPosition / 10.0f, 0.0f, 1.0f);
-			int32_t value = min + static_cast<int32_t>(std::lround(norm * (max - min)));
+			/*
+			 * IMX362 BU63165: DAC 531 is the factory infinity
+			 * position (the kernel default). Values below it are
+			 * mechanical over-travel beyond infinity, so map
+			 * Android's 0 dioptre (infinity) to 531 rather than
+			 * the raw control minimum 400.
+			 */
+			int32_t infinity = min;
+			if (data->sensor_->model() == "imx362")
+				infinity = std::clamp(531, min, max);
+			int32_t value = infinity +
+					static_cast<int32_t>(std::lround(norm * (max - infinity)));
 			ControlList ctrls(data->sensor_->controls());
 			ctrls.set(V4L2_CID_FOCUS_ABSOLUTE, value);
 			int ret = data->sensor_->setControls(&ctrls);

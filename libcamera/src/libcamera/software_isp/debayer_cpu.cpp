@@ -1564,7 +1564,9 @@ inline int64_t timeDiff(timespec &after, timespec &before)
 
 } /* namespace */
 
-void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params)
+void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
+			 DebayerParams params, Rectangle scalerCrop,
+			 Rectangle activeCrop)
 {
 	timespec frameStartTime;
 
@@ -1642,9 +1644,61 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		unsigned int outOffY = allowDmabufZc ? output->planes()[0].offset : 0;
 		int outFdUV = allowDmabufZc ? output->planes()[1].fd.get() : -1;
 		unsigned int outOffUV = allowDmabufZc ? output->planes()[1].offset : 0;
+
+		/* Compute the source crop window for centre digital zoom. */
+		unsigned int srcX = window_.x;
+		unsigned int srcY = window_.y;
+		unsigned int srcW = window_.width;
+		unsigned int srcH = window_.height;
+		if (activeCrop.width > 0 && activeCrop.height > 0 &&
+		    scalerCrop.width > 0 && scalerCrop.height > 0) {
+			int ax0 = std::max(scalerCrop.x, activeCrop.x);
+			int ay0 = std::max(scalerCrop.y, activeCrop.y);
+			int ax1 = std::min(static_cast<int>(scalerCrop.x + scalerCrop.width),
+					   static_cast<int>(activeCrop.x + activeCrop.width));
+			int ay1 = std::min(static_cast<int>(scalerCrop.y + scalerCrop.height),
+					   static_cast<int>(activeCrop.y + activeCrop.height));
+			if (ax1 > ax0 && ay1 > ay0) {
+				double relW = static_cast<double>(ax1 - ax0) /
+					      activeCrop.width;
+				double relH = static_cast<double>(ay1 - ay0) /
+					      activeCrop.height;
+				unsigned int w = static_cast<unsigned int>(
+					std::lround(window_.width * relW));
+				unsigned int h = static_cast<unsigned int>(
+					std::lround(window_.height * relH));
+				w = std::clamp(w & ~1u, 2u, window_.width & ~1u);
+				h = std::clamp(h & ~1u, 2u, window_.height & ~1u);
+				double cx = window_.x +
+					((ax0 + ax1) * 0.5 - activeCrop.x) /
+					activeCrop.width * window_.width;
+				double cy = window_.y +
+					((ay0 + ay1) * 0.5 - activeCrop.y) /
+					activeCrop.height * window_.height;
+				long sx = std::lround(cx - w * 0.5);
+				long sy = std::lround(cy - h * 0.5);
+				int maxX = static_cast<int>(window_.x + window_.width) -
+					   static_cast<int>(w);
+				int maxY = static_cast<int>(window_.y + window_.height) -
+					   static_cast<int>(h);
+				sx = std::clamp<long>(sx, window_.x, maxX);
+				sy = std::clamp<long>(sy, window_.y, maxY);
+				sx = window_.x + ((sx - window_.x) & ~1L);
+				sy = window_.y + ((sy - window_.y) & ~1L);
+				if (sx + static_cast<long>(w) > static_cast<long>(window_.x) + window_.width)
+					sx = window_.x + window_.width - w;
+				if (sy + static_cast<long>(h) > static_cast<long>(window_.y) + window_.height)
+					sy = window_.y + window_.height - h;
+				srcX = static_cast<unsigned int>(sx);
+				srcY = static_cast<unsigned int>(sy);
+				srcW = w;
+				srcH = h;
+			}
+		}
+
 		gpuDone = egl_.process(in.planes()[0].data(), inputConfig_.stride,
 				       eglInW_, eglInH_,
-				       window_.x, window_.y,
+				       srcX, srcY, srcW, srcH,
 				       window_.width, window_.height,
 				       eglPhaseX_, eglPhaseY_,
 				       outputConfig_.swapCbCr,

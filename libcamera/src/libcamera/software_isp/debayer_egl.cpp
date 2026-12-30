@@ -392,7 +392,7 @@ void main() {
     }
 
     if (uUseLsc != 0) {
-        vec2 luv = (vec2(op) + 0.5) / vec2(uOutSize);
+        vec2 luv = (vec2(p) + 0.5) / vec2(uInSize);
         vec3 g = texture(uLsc, luv).rgb;
         vec3 v = max(rgb - vec3(uBlackLevel), vec3(0.0));
         rgb = clamp(v * g + vec3(uBlackLevel), 0.0, 255.0);
@@ -428,7 +428,8 @@ uniform ivec2 uOutSize;
 out float fragY;
 float lumaAt(ivec2 p) {
     p = clamp(p, ivec2(0), uOutSize - ivec2(1));
-    vec3 c = texelFetch(uRgb, p, 0).rgb * 255.0;
+    vec2 uv = (vec2(p) + 0.5) / vec2(uOutSize);
+    vec3 c = texture(uRgb, uv).rgb * 255.0;
     return (77.0 * c.r + 150.0 * c.g + 29.0 * c.b + 128.0) / 65280.0;
 }
 void main() {
@@ -450,13 +451,17 @@ uniform sampler2D uRgb;
 uniform ivec2 uOutSize;
 uniform int uSwapCbCr;
 out vec2 fragUV;
+vec3 rgbAt(ivec2 p) {
+    p = clamp(p, ivec2(0), uOutSize - ivec2(1));
+    vec2 uv = (vec2(p) + 0.5) / vec2(uOutSize);
+    return texture(uRgb, uv).rgb;
+}
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
-    ivec2 mx = uOutSize - ivec2(1);
-    vec3 c0 = texelFetch(uRgb, clamp(p, ivec2(0), mx), 0).rgb;
-    vec3 c1 = texelFetch(uRgb, clamp(p + ivec2(1, 0), ivec2(0), mx), 0).rgb;
-    vec3 c2 = texelFetch(uRgb, clamp(p + ivec2(0, 1), ivec2(0), mx), 0).rgb;
-    vec3 c3 = texelFetch(uRgb, clamp(p + ivec2(1, 1), ivec2(0), mx), 0).rgb;
+    vec3 c0 = rgbAt(p);
+    vec3 c1 = rgbAt(p + ivec2(1, 0));
+    vec3 c2 = rgbAt(p + ivec2(0, 1));
+    vec3 c3 = rgbAt(p + ivec2(1, 1));
     vec3 c = (c0 + c1 + c2 + c3) * 0.25 * 255.0;
     float u = ((-43.0 * c.r - 85.0 * c.g + 128.0 * c.b + 128.0) / 256.0 + 128.0) / 255.0;
     float v = ((128.0 * c.r - 107.0 * c.g - 21.0 * c.b + 128.0) / 256.0 + 128.0) / 255.0;
@@ -511,7 +516,7 @@ void DebayerEGL::cleanupGL()
 	fboRgb_ = fboY_ = fboUV_ = fboDmabufY_ = fboDmabufUV_ = 0;
 	eglContext_ = nullptr;
 	eglDisplay_ = nullptr;
-	rawAllocW_ = rawAllocH_ = outAllocW_ = outAllocH_ = 0;
+	rawAllocW_ = rawAllocH_ = rgbAllocW_ = rgbAllocH_ = outAllocW_ = outAllocH_ = 0;
 	initialized_ = false;
 }
 
@@ -620,7 +625,7 @@ bool DebayerEGL::initGL()
 	cfgTex(texLut_, kGlNearest);
 	cfgTex(texLsc_, kGlLinear);
 	cfgTex(texCcm_, kGlNearest);
-	cfgTex(texRgb_, kGlNearest);
+	cfgTex(texRgb_, kGlLinear);
 	cfgTex(texY_, kGlNearest);
 	cfgTex(texUV_, kGlNearest);
 	cfgTex(texDmabufY_, kGlNearest);
@@ -643,6 +648,7 @@ bool DebayerEGL::initGL()
 }
 
 bool DebayerEGL::ensureTargets(unsigned int inStride, unsigned int inH,
+			       unsigned int rgbW, unsigned int rgbH,
 			       unsigned int outW, unsigned int outH)
 {
 	SharedGL &g = sharedGL();
@@ -653,15 +659,18 @@ bool DebayerEGL::ensureTargets(unsigned int inStride, unsigned int inH,
 		rawAllocW_ = inStride;
 		rawAllocH_ = inH;
 	}
-	if (outAllocW_ != outW || outAllocH_ != outH) {
+	if (rgbAllocW_ != rgbW || rgbAllocH_ != rgbH) {
 		g.glBindTexture(kGlTexture2D, texRgb_);
-		g.glTexImage2D(kGlTexture2D, 0, kGlRgba8, outW, outH, 0,
+		g.glTexImage2D(kGlTexture2D, 0, kGlRgba8, rgbW, rgbH, 0,
 			       kGlRgba, kGlUnsignedByte, nullptr);
 		g.glBindFramebuffer(kGlFramebuffer, fboRgb_);
 		g.glFramebufferTexture2D(kGlFramebuffer, kGlColorAttachment0, kGlTexture2D, texRgb_, 0);
 		if (g.glCheckFramebufferStatus(kGlFramebuffer) != kGlFramebufferComplete)
 			return false;
-
+		rgbAllocW_ = rgbW;
+		rgbAllocH_ = rgbH;
+	}
+	if (outAllocW_ != outW || outAllocH_ != outH) {
 		g.glBindTexture(kGlTexture2D, texY_);
 		g.glTexImage2D(kGlTexture2D, 0, kGlR8, outW, outH, 0,
 			       kGlRed, kGlUnsignedByte, nullptr);
@@ -692,7 +701,8 @@ static int64_t timeDiffNs(const timespec &a, const timespec &b)
 
 bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 			 unsigned int inW, unsigned int inH,
-			 unsigned int winX, unsigned int winY,
+			 unsigned int srcX, unsigned int srcY,
+			 unsigned int srcW, unsigned int srcH,
 			 unsigned int outW, unsigned int outH,
 			 int bayerPhaseX, int bayerPhaseY,
 			 bool swapCbCr, bool ccmEnabled, bool swapRB,
@@ -704,7 +714,8 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 {
 	if (usedZeroCopy)
 		*usedZeroCopy = false;
-	if (disabled_ || !rawData || (outW & 1) || (outH & 1))
+	if (disabled_ || !rawData || (outW & 1) || (outH & 1) ||
+	    (srcW & 1) || (srcH & 1) || srcW < 2 || srcH < 2)
 		return false;
 
 	timespec t0 = {}, tUp = {}, tDr = {}, tEnd = {};
@@ -718,7 +729,7 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 		fail("eglMakeCurrent(frame)", g.eglGetError());
 		return false;
 	}
-	if (!ensureTargets(rawStride, inH, outW, outH)) {
+	if (!ensureTargets(rawStride, inH, srcW, srcH, outW, outH)) {
 		fail("ensureTargets", g.glGetError());
 		return false;
 	}
@@ -786,9 +797,9 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 
 	g.glBindVertexArray(vao_);
 
-	/* Pass 1: RAW10 -> RGB */
+	/* Pass 1: RAW10 -> RGB at the source crop resolution */
 	g.glBindFramebuffer(kGlFramebuffer, fboRgb_);
-	g.glViewport(0, 0, outW, outH);
+	g.glViewport(0, 0, srcW, srcH);
 	g.glUseProgram(progRgb_);
 	g.glActiveTexture(kGlTexture0);
 	g.glBindTexture(kGlTexture2D, texRaw_);
@@ -797,7 +808,7 @@ bool DebayerEGL::process(const uint8_t *rawData, unsigned int rawStride,
 	g.glUniform1i(g.glGetUniformLocation(progRgb_, "uLsc"), 2);
 	g.glUniform1i(g.glGetUniformLocation(progRgb_, "uCcmLut"), 3);
 	g.glUniform2i(g.glGetUniformLocation(progRgb_, "uInSize"), inW, inH);
-	g.glUniform2i(g.glGetUniformLocation(progRgb_, "uWinOff"), winX, winY);
+	g.glUniform2i(g.glGetUniformLocation(progRgb_, "uWinOff"), srcX, srcY);
 	g.glUniform2i(g.glGetUniformLocation(progRgb_, "uOutSize"), outW, outH);
 	g.glUniform2i(g.glGetUniformLocation(progRgb_, "uPhase"), bayerPhaseX, bayerPhaseY);
 	g.glUniform1i(g.glGetUniformLocation(progRgb_, "uUseCcm"), ccmEnabled ? 1 : 0);

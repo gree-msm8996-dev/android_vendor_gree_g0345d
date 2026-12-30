@@ -65,7 +65,8 @@ public:
 
 	int configure(const StreamConfiguration &inputCfg,
 		      const std::vector<std::reference_wrapper<StreamConfiguration>> &outputCfgs,
-		      const ipa::soft::IPAConfigInfo &configInfo);
+		      const ipa::soft::IPAConfigInfo &configInfo,
+		      Rectangle activeCrop);
 
 	int exportBuffers(const Stream *stream, unsigned int count,
 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
@@ -76,7 +77,8 @@ public:
 	int start();
 	void stop();
 
-	void queueRequest(const uint32_t frame, const ControlList &controls);
+	void queueRequest(const uint32_t frame, const ControlList &controls,
+			  const Rectangle &crop);
 	int queueBuffers(uint32_t frame, FrameBuffer *input,
 			 const std::map<const Stream *, FrameBuffer *> &outputs);
 
@@ -105,6 +107,8 @@ private:
 	std::unique_ptr<ipa::soft::IPAProxySoft> ipa_;
 	std::deque<FrameBuffer *> queuedInputBuffers_;
 	std::deque<FrameBuffer *> queuedOutputBuffers_;
+	Rectangle activeCrop_;
+	std::map<uint32_t, Rectangle> requestCrops_;
 };
 
 } /* namespace libcamera */
