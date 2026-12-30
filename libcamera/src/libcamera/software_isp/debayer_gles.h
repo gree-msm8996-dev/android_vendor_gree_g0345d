@@ -31,7 +31,8 @@ public:
 	 */
 	bool process(const uint8_t *rawData, unsigned int rawStride,
 		     unsigned int inW, unsigned int inH,
-		     unsigned int winX, unsigned int winY,
+		     unsigned int srcX, unsigned int srcY,
+		     unsigned int srcW, unsigned int srcH,
 		     unsigned int outW, unsigned int outH,
 		     int bayerPhaseX, int bayerPhaseY,
 		     bool swapCbCr, bool ccmEnabled, bool swapRB,
@@ -45,6 +46,7 @@ private:
 	bool initGL();
 	void cleanupGL();
 	bool ensureTargets(unsigned int inStride, unsigned int inH,
+			   unsigned int rgbW, unsigned int rgbH,
 			   unsigned int outW, unsigned int outH);
 	unsigned int compileShader(unsigned int type, const char *src);
 	unsigned int linkProgram(const char *vsSrc, const char *fsSrc);
@@ -80,6 +82,8 @@ private:
 
 	unsigned int rawAllocW_ = 0;
 	unsigned int rawAllocH_ = 0;
+	unsigned int rgbAllocW_ = 0;
+	unsigned int rgbAllocH_ = 0;
 	unsigned int outAllocW_ = 0;
 	unsigned int outAllocH_ = 0;
 

@@ -1204,6 +1204,42 @@ CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
 	return std::make_unique<HALFrameBuffer>(planes, camera3buffer);
 }
 
+
+Rectangle CameraDevice::getScalerCrop(const CameraMetadata &settings) const
+{
+	/*
+	 * Translate the Android zoom ratio into a centred ScalerCrop rectangle
+	 * expressed in sensor active-array coordinates. The HAL advertises
+	 * native CONTROL_ZOOM_RATIO support, so the camera framework converts
+	 * legacy crop-based requests into a zoom ratio and gives the HAL the
+	 * full active array as the base crop.
+	 */
+	Rectangle activeArea{ 0, 0, 4032, 3024 };
+	const ControlList &cameraProperties = camera_->properties();
+	const auto activeAreas = cameraProperties.get(properties::PixelArrayActiveAreas);
+	if (activeAreas && !activeAreas->empty())
+		activeArea = (*activeAreas)[0];
+
+	camera_metadata_ro_entry_t entry;
+	float zoomRatio = 1.0f;
+	if (settings.getEntry(ANDROID_CONTROL_ZOOM_RATIO, &entry) && entry.count > 0)
+		zoomRatio = std::clamp(entry.data.f[0], 1.0f, 4.0f);
+
+	unsigned int cropWidth = activeArea.width;
+	unsigned int cropHeight = activeArea.height;
+	if (zoomRatio > 1.0f) {
+		cropWidth = std::max(2u, static_cast<unsigned int>(
+			std::lround(activeArea.width / zoomRatio))) & ~1u;
+		cropHeight = std::max(2u, static_cast<unsigned int>(
+			std::lround(activeArea.height / zoomRatio))) & ~1u;
+	}
+	return Rectangle{
+		activeArea.x + static_cast<int>((activeArea.width - cropWidth) / 2),
+		activeArea.y + static_cast<int>((activeArea.height - cropHeight) / 2),
+		cropWidth, cropHeight
+	};
+}
+
 int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
 {
 	const CameraMetadata &settings = descriptor->settings_;
@@ -1213,13 +1249,7 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
 	/* Translate the Android request settings to libcamera controls. */
 	ControlList &controls = descriptor->request_->controls();
 	camera_metadata_ro_entry_t entry;
-	if (settings.getEntry(ANDROID_SCALER_CROP_REGION, &entry)) {
-		const int32_t *data = entry.data.i32;
-		Rectangle cropRegion{ data[0], data[1],
-				      static_cast<unsigned int>(data[2]),
-				      static_cast<unsigned int>(data[3]) };
-		controls.set(controls::ScalerCrop, cropRegion);
-	}
+	controls.set(controls::ScalerCrop, getScalerCrop(settings));
 
 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
 		const uint8_t *data = entry.data.u8;
@@ -1574,11 +1604,13 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 	std::unique_ptr<Request> shotReq;
 	FrameBuffer *capturedBuf = nullptr;
 	uint64_t sensorTs = 0;
-	const int totalShots = bufs.size() >= 2 ? 4 : 1;
+	const int totalShots = bufs.size() >= 2 ? 16 : 1;
 	for (int shot = 0; shot < totalShots; ++shot) {
 		shotReq = camera_->createRequest(0);
 		if (!shotReq)
 			break;
+		shotReq->controls().set(controls::ScalerCrop,
+				       getScalerCrop(descriptor->settings_));
 		if (sendLens)
 			shotReq->controls().set(controls::LensPosition, savedLens);
 		FrameBuffer *fb = bufs[shot % bufs.size()].get();
@@ -2777,6 +2809,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor,
 		};
 		resultMetadata->addEntry(ANDROID_SCALER_CROP_REGION, cropRect);
 	}
+
+	float zoomRatio = 1.0f;
+	if (settings.getEntry(ANDROID_CONTROL_ZOOM_RATIO, &entry) && entry.count > 0)
+		zoomRatio = entry.data.f[0];
+	resultMetadata->addEntry(ANDROID_CONTROL_ZOOM_RATIO, zoomRatio);
 
 	const auto &testPatternMode = metadata.get(controls::draft::TestPatternMode);
 	if (testPatternMode)

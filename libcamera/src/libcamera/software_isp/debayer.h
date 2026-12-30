@@ -49,7 +49,9 @@ public:
 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size) = 0;
 	virtual uint32_t preferredInputStride([[maybe_unused]] const PixelFormat &inputFormat, [[maybe_unused]] const Size &size) { return 0; }
 
-	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, DebayerParams params) = 0;
+	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
+			     DebayerParams params, Rectangle scalerCrop,
+			     Rectangle activeCrop) = 0;
 	virtual int start() { return 0; }
 	virtual void stop() {}
 

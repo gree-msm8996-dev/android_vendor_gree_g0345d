@@ -823,6 +823,7 @@ int CameraCapabilities::initializeStaticMetadata()
 		ANDROID_CONTROL_AWB_LOCK_AVAILABLE,
 		ANDROID_CONTROL_MAX_REGIONS,
 		ANDROID_CONTROL_SCENE_MODE_OVERRIDES,
+		ANDROID_CONTROL_ZOOM_RATIO_RANGE,
 		ANDROID_FLASH_INFO_AVAILABLE,
 		ANDROID_INFO_SUPPORTED_HARDWARE_LEVEL,
 		ANDROID_JPEG_AVAILABLE_THUMBNAIL_SIZES,
@@ -831,6 +832,7 @@ int CameraCapabilities::initializeStaticMetadata()
 		ANDROID_LENS_INFO_AVAILABLE_APERTURES,
 		ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
 		ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
+		ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
 		ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE,
 		ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
 		ANDROID_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES,
@@ -879,6 +881,7 @@ int CameraCapabilities::initializeStaticMetadata()
 		ANDROID_CONTROL_MODE,
 		ANDROID_CONTROL_SCENE_MODE,
 		ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
+		ANDROID_CONTROL_ZOOM_RATIO,
 		ANDROID_FLASH_MODE,
 		ANDROID_JPEG_ORIENTATION,
 		ANDROID_JPEG_QUALITY,
@@ -915,6 +918,7 @@ int CameraCapabilities::initializeStaticMetadata()
 		ANDROID_CONTROL_MODE,
 		ANDROID_CONTROL_SCENE_MODE,
 		ANDROID_CONTROL_VIDEO_STABILIZATION_MODE,
+		ANDROID_CONTROL_ZOOM_RATIO,
 		ANDROID_FLASH_MODE,
 		ANDROID_FLASH_STATE,
 		ANDROID_JPEG_GPS_COORDINATES,
@@ -1363,6 +1367,16 @@ int CameraCapabilities::initializeStaticMetadata()
 	staticMetadata_->addEntry(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE,
 				  minFocusDistance);
 
+	/*
+	 * Report the lens focus distance as approximately calibrated so the
+	 * legacy Camera API1 client can use fixed-focus / infinity scene
+	 * overrides on this device with a VCM focuser.
+	 */
+	uint8_t focusDistanceCalibration =
+		ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE;
+	staticMetadata_->addEntry(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
+				  focusDistanceCalibration);
+
 	/* Noise reduction modes. */
 	{
 		std::vector<uint8_t> data;
@@ -1401,6 +1415,10 @@ int CameraCapabilities::initializeStaticMetadata()
 	}
 	staticMetadata_->addEntry(ANDROID_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM,
 				  maxZoom);
+
+	std::array<float, 2> zoomRatioRange = { 1.0f, maxZoom };
+	staticMetadata_->addEntry(ANDROID_CONTROL_ZOOM_RATIO_RANGE,
+				  zoomRatioRange);
 
 	std::vector<uint32_t> availableStreamConfigurations;
 	std::vector<int64_t> minFrameDurations;
@@ -1694,6 +1712,15 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
 	uint8_t captureIntent = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
 	requestTemplate->addEntry(ANDROID_CONTROL_CAPTURE_INTENT,
 				  captureIntent);
+
+	float zoomRatio = 1.0f;
+	requestTemplate->addEntry(ANDROID_CONTROL_ZOOM_RATIO, zoomRatio);
+
+	found = staticMetadata_->getEntry(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE,
+					  &entry);
+	if (found && entry.count == 4)
+		requestTemplate->addEntry(ANDROID_SCALER_CROP_REGION,
+					  entry.data.i32, 4);
 
 	return requestTemplate;
 }
