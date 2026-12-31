@@ -1427,7 +1427,6 @@ int CameraCapabilities::initializeStaticMetadata()
 	std::vector<uint32_t> availableStreamConfigurations;
 	std::vector<int64_t> minFrameDurations;
 	int maxYUVFps = 0;
-	Size maxYUVSize;
 
 	availableStreamConfigurations.reserve(streamConfigurations_.size() * 4);
 	minFrameDurations.reserve(streamConfigurations_.size() * 4);
@@ -1449,14 +1448,14 @@ int CameraCapabilities::initializeStaticMetadata()
 			continue;
 
 		/*
-		 * Collect the FPS of the maximum YUV output size to populate
-		 * AE_AVAILABLE_TARGET_FPS_RANGE
+		 * Populate AE_AVAILABLE_TARGET_FPS_RANGE with the highest YUV
+		 * frame rate supported by any stream configuration.  Using the
+		 * maximum-resolution stream alone would hide 60 fps support for
+		 * smaller resolutions (for example 1080p/720p on the rear IMX362,
+		 * whose 4K mode is limited to 30 fps).
 		 */
-		if (entry.androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888 &&
-		    entry.resolution > maxYUVSize) {
-			maxYUVSize = entry.resolution;
-			maxYUVFps = fps;
-		}
+		if (entry.androidFormat == HAL_PIXEL_FORMAT_YCbCr_420_888)
+			maxYUVFps = std::max(maxYUVFps, static_cast<int>(fps));
 
 		/* Stream configuration map. */
 		availableStreamConfigurations.push_back(entry.androidFormat);

@@ -1570,7 +1570,7 @@ inline int64_t timeDiff(timespec &after, timespec &before)
 
 void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
 			 DebayerParams params, Rectangle scalerCrop,
-			 Rectangle activeCrop)
+			 Rectangle activeCrop, Rectangle activeArea)
 {
 	timespec frameStartTime;
 
@@ -1604,6 +1604,34 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		blueCcm_ = params.blueCcm;
 	}
 	gammaLut_ = params.gammaLut;
+
+	/*
+	 * Map raw-frame coordinates to the full sensor pixel array for the LSC
+	 * calibration grid. Cropped modes (for example IMX362 4032x2272 with
+	 * analog crop y=376) only cover part of the pixel array; normalising
+	 * against the raw frame size alone shifts and compresses the grid and
+	 * produces colour shading (visible as a green tint). Binned modes that
+	 * still report their binned size as analog crop cover the whole array.
+	 */
+	if (params.lsc.width > 0 && activeCrop.width && activeCrop.height &&
+	    activeArea.width && activeArea.height) {
+		const bool fullBinnedCrop =
+			activeCrop.x == 0 && activeCrop.y == 0 &&
+			activeCrop.width == static_cast<int>(eglInW_) &&
+			activeCrop.height == static_cast<int>(eglInH_) &&
+			activeCrop.width < activeArea.width &&
+			activeCrop.height < activeArea.height;
+		if (!fullBinnedCrop) {
+			params.lsc.originX =
+				static_cast<float>(activeCrop.x - activeArea.x) / activeArea.width;
+			params.lsc.originY =
+				static_cast<float>(activeCrop.y - activeArea.y) / activeArea.height;
+			params.lsc.scaleX =
+				static_cast<float>(activeCrop.width) / activeArea.width;
+			params.lsc.scaleY =
+				static_cast<float>(activeCrop.height) / activeArea.height;
+		}
+	}
 
 	/*
 	 * Enable per-pixel lens shading correction if the IPA provided a grid.
@@ -1740,6 +1768,16 @@ crop_done:
 				       outFdY, outOffY, outFdUV, outOffUV,
 				       yuvY_, yuvUV_, outputConfig_.stride, nullptr);
 		if (gpuDone) {
+			static int dbgGpu = 0;
+			if (dbgGpu++ < 4)
+				__android_log_print(ANDROID_LOG_INFO, "DBGGPU",
+					"out %ux%u+%u+%u y0=%d ymid=%d uv0=%d raw0=%d rawmid=%d",
+					window_.width, window_.height, window_.x, window_.y,
+					(int)yuvY_[0],
+					(int)yuvY_[outputConfig_.stride * (window_.height / 2) + window_.width / 2],
+					(int)yuvUV_[0],
+					(int)in.planes()[0].data()[0],
+					(int)in.planes()[0].data()[inputConfig_.stride * (eglInH_/2) + eglInW_/2]);
 			const unsigned int inStride = inputConfig_.stride;
 			const uint8_t *src = in.planes()[0].data() +
 					     window_.y * inStride +

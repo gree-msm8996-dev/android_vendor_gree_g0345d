@@ -9,6 +9,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <pthread.h>
 #include "libcamera/internal/software_isp/debayer_params.h"
 
 namespace libcamera {
@@ -45,6 +46,7 @@ public:
 private:
 	bool initGL();
 	void cleanupGL();
+	void createContextObjects();
 	bool ensureTargets(unsigned int inStride, unsigned int inH,
 			   unsigned int rgbW, unsigned int rgbH,
 			   unsigned int outW, unsigned int outH);
@@ -54,6 +56,8 @@ private:
 
 	void *eglDisplay_ = nullptr; /* borrowed process-wide singleton */
 	void *eglContext_ = nullptr;
+	pthread_t ownerThread_ {};
+	bool hasOwner_ = false;
 
 	bool initialized_ = false;
 	bool disabled_ = false;

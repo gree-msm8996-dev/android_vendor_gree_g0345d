@@ -78,9 +78,13 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 	std::vector<FrameBuffer::Plane> planes(numPlanes);
 	size_t totalSize = 0;
 	for (unsigned int i = 0; i < numPlanes; ++i) {
-		const unsigned int stride = info.stride(size.width, i, 64);
+		const unsigned int stride = info.stride(size.width, i, 128);
 		const size_t planeSize = info.planeSize(size.height, i, stride);
 
+		/* Freedreno EGLImage import requires a 4096-byte aligned
+		 * dmabuf plane offset; keep every plane on its own page. */
+		if (i > 0)
+			totalSize = (totalSize + 4095) & ~static_cast<size_t>(4095);
 		planes[i].offset = totalSize;
 		planes[i].length = planeSize;
 		totalSize += planeSize;

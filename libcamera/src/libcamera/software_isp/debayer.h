@@ -51,7 +51,7 @@ public:
 
 	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
 			     DebayerParams params, Rectangle scalerCrop,
-			     Rectangle activeCrop) = 0;
+			     Rectangle activeCrop, Rectangle activeArea) = 0;
 	virtual int start() { return 0; }
 	virtual void stop() {}
 

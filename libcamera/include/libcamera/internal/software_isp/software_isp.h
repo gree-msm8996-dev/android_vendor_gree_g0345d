@@ -67,6 +67,7 @@ public:
 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
 		      const ipa::softisp::IPAConfigInfo &configInfo,
 		      Rectangle activeCrop,
+		      Rectangle activeArea,
 		      ControlInfoMap *ipaControls);
 
 	int exportBuffers(const Stream *stream, unsigned int count,
@@ -109,6 +110,7 @@ private:
 	std::deque<FrameBuffer *> queuedInputBuffers_;
 	std::deque<FrameBuffer *> queuedOutputBuffers_;
 	Rectangle activeCrop_;
+	Rectangle activeArea_;
 	std::map<uint32_t, Rectangle> requestCrops_;
 };
 

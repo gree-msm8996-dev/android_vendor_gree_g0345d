@@ -8,6 +8,8 @@
 #include "post_processor_jpeg.h"
 
 #include <chrono>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 
 #include "../camera_device.h"
 #include "../camera_metadata.h"
@@ -111,12 +113,66 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
 	}
 }
 
+namespace {
+
+class JpegDmaBufSyncGuard
+{
+public:
+	JpegDmaBufSyncGuard(const FrameBuffer &source, const native_handle_t *dest)
+		: planes_(source.planes()), dest_(dest)
+	{
+		syncPlanes(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+		syncHandle(dest_, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+	}
+
+	~JpegDmaBufSyncGuard()
+	{
+		syncHandle(dest_, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+		syncPlanes(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+	}
+
+private:
+	void syncPlanes(uint64_t flags)
+	{
+		int lastFd = -1;
+		for (const FrameBuffer::Plane &plane : planes_) {
+			int fd = plane.fd.get();
+			if (fd < 0 || fd == lastFd)
+				continue;
+			struct dma_buf_sync sync = { .flags = flags };
+			ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+			lastFd = fd;
+		}
+	}
+
+	static void syncHandle(const native_handle_t *handle, uint64_t flags)
+	{
+		if (!handle)
+			return;
+		int lastFd = -1;
+		for (int i = 0; i < handle->numFds; ++i) {
+			int fd = handle->data[i];
+			if (fd < 0 || fd == lastFd)
+				continue;
+			struct dma_buf_sync sync = { .flags = flags };
+			ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+			lastFd = fd;
+		}
+	}
+
+	std::span<const FrameBuffer::Plane> planes_;
+	const native_handle_t *dest_ = nullptr;
+};
+
+} /* namespace */
+
 void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 {
 	ASSERT(encoder_);
 
 	const FrameBuffer &source = *streamBuffer->srcBuffer;
 	CameraBuffer *destination = streamBuffer->dstBuffer.get();
+	JpegDmaBufSyncGuard dmaGuard(source, streamBuffer->ownedBuffer.get());
 
 	ASSERT(destination->numPlanes() == 1);
 

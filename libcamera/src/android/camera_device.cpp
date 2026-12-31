@@ -28,6 +28,7 @@
 #include <set>
 #include <span>
 #include <poll.h>
+#include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -110,6 +111,83 @@ void deleteBufferHandle(const native_handle_t *handle)
 	native_handle_close(const_cast<native_handle_t *>(handle));
 	native_handle_delete(const_cast<native_handle_t *>(handle));
 }
+
+/*
+ * CPU cache maintenance for cacheable camera gralloc buffers
+ * (MSM_BO_CACHED).  CAMERA/HW_VIDEO_ENCODER buffers are allocated cacheable
+ * by minigbm so libcamera's CPU scaling and metering stay fast under memory
+ * load; every CPU access must be bracketed with DMA_BUF_IOCTL_SYNC.
+ */
+void syncDmaBufFd(int fd, uint64_t flags)
+{
+	if (fd < 0)
+		return;
+	struct dma_buf_sync sync = { .flags = flags };
+	ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+}
+
+void syncDmaBufPlanes(std::span<const FrameBuffer::Plane> planes, uint64_t flags)
+{
+	int lastFd = -1;
+	for (const FrameBuffer::Plane &plane : planes) {
+		int fd = plane.fd.get();
+		if (fd < 0 || fd == lastFd)
+			continue;
+		syncDmaBufFd(fd, flags);
+		lastFd = fd;
+	}
+}
+
+void syncDmaBufHandle(const native_handle_t *handle, uint64_t flags)
+{
+	if (!handle)
+		return;
+	int lastFd = -1;
+	for (int i = 0; i < handle->numFds; ++i) {
+		int fd = handle->data[i];
+		if (fd < 0 || fd == lastFd)
+			continue;
+		syncDmaBufFd(fd, flags);
+		lastFd = fd;
+	}
+}
+
+class DmaBufAccessGuard
+{
+public:
+	enum class Kind { Planes, Handle };
+
+	DmaBufAccessGuard(const FrameBuffer *buffer, uint64_t readWriteFlags)
+		: kind_(Kind::Planes), planes_(buffer->planes())
+	{
+		startFlags_ = DMA_BUF_SYNC_START | readWriteFlags;
+		endFlags_ = DMA_BUF_SYNC_END | readWriteFlags;
+		syncDmaBufPlanes(planes_, startFlags_);
+	}
+
+	DmaBufAccessGuard(const native_handle_t *handle, uint64_t readWriteFlags)
+		: kind_(Kind::Handle), handle_(handle)
+	{
+		startFlags_ = DMA_BUF_SYNC_START | readWriteFlags;
+		endFlags_ = DMA_BUF_SYNC_END | readWriteFlags;
+		syncDmaBufHandle(handle_, startFlags_);
+	}
+
+	~DmaBufAccessGuard()
+	{
+		if (kind_ == Kind::Planes)
+			syncDmaBufPlanes(planes_, endFlags_);
+		else
+			syncDmaBufHandle(handle_, endFlags_);
+	}
+
+private:
+	Kind kind_;
+	std::span<const FrameBuffer::Plane> planes_;
+	const native_handle_t *handle_ = nullptr;
+	uint64_t startFlags_ = 0;
+	uint64_t endFlags_ = 0;
+};
 
 /*
  * \struct Camera3StreamConfig
@@ -1125,7 +1203,7 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		    streamConfigs[i].streams[0].type != CameraStream::Type::Direct)
 			continue;
 
-		const unsigned int stride = utils::alignUp(cfg.size.width, 64);
+		const unsigned int stride = utils::alignUp(cfg.size.width, 128);
 		LOG(HAL, Info) << "Using buffer stride " << stride << " for "
 			       << cfg.toString();
 		cfg.stride = stride;
@@ -1286,6 +1364,24 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
 	ControlList &controls = descriptor->request_->controls();
 	camera_metadata_ro_entry_t entry;
 	controls.set(controls::ScalerCrop, getScalerCrop(settings));
+
+	/*
+	 * Map the requested AE target frame-rate range to the sensor frame
+	 * duration limits.  The simple pipeline applies the minimum requested
+	 * frame duration as the sensor VBLANK, which is what lets the IMX362
+	 * run high-resolution modes at 60 fps instead of its power-on default.
+	 */
+	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
+	    entry.count >= 2) {
+		const int32_t minFps = entry.data.i32[0];
+		const int32_t maxFps = entry.data.i32[1];
+		if (minFps > 0 && maxFps >= minFps) {
+			const int64_t minDuration = 1000000LL / maxFps;
+			const int64_t maxDuration = 1000000LL / minFps;
+			controls.set(controls::FrameDurationLimits,
+				     std::array<int64_t, 2>{ minDuration, maxDuration });
+		}
+	}
 
 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry)) {
 		const uint8_t *data = entry.data.u8;
@@ -1598,7 +1694,7 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 		restorePreview();
 		return false;
 	}
-	sc.stride = utils::alignUp(sc.size.width, 64);
+	sc.stride = utils::alignUp(sc.size.width, 128);
 
 	FRC_LOGI("Validated stillCfg: %ux%u stride=%u fmt=%s", sc.size.width, sc.size.height, sc.stride, sc.pixelFormat.toString().c_str());
 	if (camera_->configure(stillCfg.get()) != 0) {
@@ -1695,6 +1791,9 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 
 	bool encodedOk = false;
 	if (capturedBuf) {
+		/* The full-res frame is written by the ISP and read by the CPU/JPEG
+		 * encoder; invalidate before reading and flush after. */
+		DmaBufAccessGuard capturedReadGuard(capturedBuf, DMA_BUF_SYNC_READ);
 		/* Ensure valid non-zero monotonic boottime shutter timestamp */
 		if (sensorTs == 0) {
 			struct timespec ts = {};
@@ -1773,6 +1872,8 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 					cs->configuration().size,
 					PROT_READ | PROT_WRITE);
 				if (dst && dst->isValid() && dst->numPlanes() >= 2) {
+					DmaBufAccessGuard dstWriteGuard(
+						buf.ownedBuffer.get(), DMA_BUF_SYNC_WRITE);
 					const unsigned int dstStride = cs->configuration().stride
 						? cs->configuration().stride
 						: cs->configuration().size.width;

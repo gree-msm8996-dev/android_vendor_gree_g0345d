@@ -9,3 +9,195 @@ cc_prebuilt_library_shared {
     check_elf_files: false,
     srcs: ["proprietary/vendor/lib64/hw/nfc_nci.gree.default.so"],
 }
+
+cc_prebuilt_binary {
+    name: "g0345d_bin_qseecomd",
+    stem: "qseecomd",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/bin/qseecomd"],
+}
+
+cc_prebuilt_binary {
+    name: "g0345d_bin_gx_fpd",
+    stem: "gx_fpd",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/bin/gx_fpd"],
+}
+
+cc_prebuilt_binary {
+    name: "g0345d_bin_gx_fp_authd",
+    stem: "gx_fp_authd",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/bin/gx_fp_authd"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_fingerprint_qcom_so",
+    stem: "fingerprint.qcom",
+    proprietary: true,
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/hw/fingerprint.qcom.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_gxfingerprint_default_so",
+    stem: "gxfingerprint.default",
+    proprietary: true,
+    vendor: true,
+    relative_install_path: "hw",
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/hw/gxfingerprint.default.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_binder_bridge_so",
+    stem: "binder_bridge",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/binder_bridge.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libQSEEComAPI_so",
+    stem: "libQSEEComAPI",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libQSEEComAPI.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libfpservice_so",
+    stem: "libfpservice",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libfpservice.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libfp_client_so",
+    stem: "libfp_client",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libfp_client.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libfpnav_so",
+    stem: "libfpnav",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libfpnav.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libshim_binder_so",
+    stem: "libshim_binder",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libshim_binder.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libdrmfs_so",
+    stem: "libdrmfs",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libdrmfs.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libdrmtime_so",
+    stem: "libdrmtime",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libdrmtime.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libssd_so",
+    stem: "libssd",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libssd.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libqisl_so",
+    stem: "libqisl",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libqisl.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libGPreqcancel_so",
+    stem: "libGPreqcancel",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libGPreqcancel.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libGPreqcancel_svc_so",
+    stem: "libGPreqcancel_svc",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libGPreqcancel_svc.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libdiag_so",
+    stem: "libdiag",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libdiag.so"],
+}
+
+cc_prebuilt_library_shared {
+    name: "g0345d_lib_libtime_genoff_so",
+    stem: "libtime_genoff",
+    proprietary: true,
+    vendor: true,
+    compile_multilib: "64",
+    check_elf_files: false,
+    srcs: ["proprietary/vendor/lib64/libtime_genoff.so"],
+}

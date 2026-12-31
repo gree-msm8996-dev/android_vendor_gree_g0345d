@@ -37,6 +37,15 @@ struct DebayerParams {
 		uint8_t height = 0;
 		/* 8-bit black level, subtracted before and re-added after the gain */
 		uint8_t blackLevel = 0;
+		/*
+		 * Mapping from the captured raw frame to the full sensor pixel
+		 * array so calibration grids remain aligned for cropped or
+		 * binned sensor modes. Defaults describe the full array.
+		 */
+		float originX = 0.0f;
+		float originY = 0.0f;
+		float scaleX = 1.0f;
+		float scaleY = 1.0f;
 		std::array<float, kLscMaxWidth * kLscMaxHeight> r{};
 		std::array<float, kLscMaxWidth * kLscMaxHeight> g{};
 		std::array<float, kLscMaxWidth * kLscMaxHeight> b{};

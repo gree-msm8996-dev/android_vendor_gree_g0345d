@@ -42,7 +42,7 @@ public:
 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
 		     DebayerParams params, Rectangle scalerCrop,
-		     Rectangle activeCrop) override;
+		     Rectangle activeCrop, Rectangle activeArea) override;
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
 
 	/**

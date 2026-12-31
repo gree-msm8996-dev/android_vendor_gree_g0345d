@@ -305,11 +305,13 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 			   const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
 			   const ipa::softisp::IPAConfigInfo &configInfo,
 			   Rectangle activeCrop,
+			   Rectangle activeArea,
 			   ControlInfoMap *ipaControls)
 {
 	ASSERT(ipa_ && debayer_);
 
 	activeCrop_ = activeCrop;
+	activeArea_ = activeArea;
 	requestCrops_.clear();
 
 	int ret = ipa_->configure(configInfo, ipaControls);
@@ -469,7 +471,7 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *outpu
 	ipa_->computeParams(frame);
 	debayer_->invokeMethod(&Debayer::process,
 			       ConnectionTypeQueued, frame, input, output,
-			       debayerParams_, crop, activeCrop_);
+			       debayerParams_, crop, activeCrop_, activeArea_);
 }
 
 void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)

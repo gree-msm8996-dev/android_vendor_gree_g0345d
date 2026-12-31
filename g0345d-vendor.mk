@@ -9,25 +9,24 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     vendor/gree/g0345d/proprietary/vendor/firmware/libpn548ad_fw.so:$(TARGET_COPY_OUT_VENDOR)/firmware/libpn548ad_fw.so
 
-# Goodix Fingerprint & QSEECom proprietary blobs from stock G0345D.
-PRODUCT_COPY_FILES += \
-    vendor/gree/g0345d/proprietary/vendor/bin/qseecomd:$(TARGET_COPY_OUT_VENDOR)/bin/qseecomd \
-    vendor/gree/g0345d/proprietary/vendor/bin/gx_fpd:$(TARGET_COPY_OUT_VENDOR)/bin/gx_fpd \
-    vendor/gree/g0345d/proprietary/vendor/bin/gx_fp_authd:$(TARGET_COPY_OUT_VENDOR)/bin/gx_fp_authd \
-    vendor/gree/g0345d/proprietary/vendor/lib64/hw/fingerprint.qcom.so:$(TARGET_COPY_OUT_VENDOR)/lib64/hw/fingerprint.qcom.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/hw/gxfingerprint.default.so:$(TARGET_COPY_OUT_VENDOR)/lib64/hw/gxfingerprint.default.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/binder_bridge.so:$(TARGET_COPY_OUT_VENDOR)/lib64/binder_bridge.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libQSEEComAPI.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libQSEEComAPI.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libfpservice.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libfpservice.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libfp_client.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libfp_client.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libfpnav.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libfpnav.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libshim_binder.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libshim_binder.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libstdc++_vendor.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libstdc++_vendor.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libdrmfs.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libdrmfs.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libdrmtime.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libdrmtime.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libssd.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libssd.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libqisl.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libqisl.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libGPreqcancel.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libGPreqcancel.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libGPreqcancel_svc.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libGPreqcancel_svc.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libdiag.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libdiag.so \
-    vendor/gree/g0345d/proprietary/vendor/lib64/libtime_genoff.so:$(TARGET_COPY_OUT_VENDOR)/lib64/libtime_genoff.so
+# Goodix fingerprint / QSEECom prebuilt modules (see Android.bp).
+PRODUCT_PACKAGES += \
+    g0345d_bin_qseecomd \
+    g0345d_bin_gx_fpd \
+    g0345d_bin_gx_fp_authd \
+    g0345d_lib_fingerprint_qcom_so \
+    g0345d_lib_gxfingerprint_default_so \
+    g0345d_lib_binder_bridge_so \
+    g0345d_lib_libQSEEComAPI_so \
+    g0345d_lib_libfpservice_so \
+    g0345d_lib_libfp_client_so \
+    g0345d_lib_libfpnav_so \
+    g0345d_lib_libshim_binder_so \
+    g0345d_lib_libdrmfs_so \
+    g0345d_lib_libdrmtime_so \
+    g0345d_lib_libssd_so \
+    g0345d_lib_libqisl_so \
+    g0345d_lib_libGPreqcancel_so \
+    g0345d_lib_libGPreqcancel_svc_so \
+    g0345d_lib_libdiag_so \
+    g0345d_lib_libtime_genoff_so

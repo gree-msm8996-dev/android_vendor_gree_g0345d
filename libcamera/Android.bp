@@ -676,6 +676,8 @@ cc_library_shared {
         "libcamera_metadata",
         "libcutils",
         "libdl",
+        "libEGL",
+        "libGLESv2",
         "libexif",
         "libhardware",
         "libjpeg",
