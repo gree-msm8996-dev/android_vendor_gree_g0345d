@@ -85,6 +85,8 @@ public:
 
 	bool complete_ = false;
 	Status status_ = Status::Success;
+	bool flashFired_ = false;
+	bool flashStrobeActive_ = false;
 
 private:
 	LIBCAMERA_DISABLE_COPY(Camera3RequestDescriptor)

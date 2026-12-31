@@ -99,6 +99,7 @@ private:
 
 	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_);
 	void notifyTorchStatus(int status);
+	bool shouldFireFlash(const CameraMetadata &settings, bool isStillCapture) const;
 
 	std::shared_ptr<const native_handle_t>
 	acquireBufferHandle(buffer_handle_t slot);
@@ -164,6 +165,9 @@ private:
 	bool flashAvailable_;
 	bool opened_;
 	bool torchOn_;
+	bool cameraTorchOn_ = false;
+	bool autoFlashRequired_ = false;
+	float lastPreviewLuma_ = 128.0f;
 	std::string flashLedPath_;
 
 	CameraMetadata lastSettings_;

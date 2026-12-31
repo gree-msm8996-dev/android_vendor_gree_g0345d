@@ -570,6 +570,37 @@ void CameraDevice::notifyTorchStatus(int status)
 						   status);
 }
 
+bool CameraDevice::shouldFireFlash(const CameraMetadata &settings,
+				   bool isStillCapture) const
+{
+	if (!flashAvailable_)
+		return false;
+
+	camera_metadata_ro_entry_t entry;
+	uint8_t aeMode = ANDROID_CONTROL_AE_MODE_ON;
+	if (settings.getEntry(ANDROID_CONTROL_AE_MODE, &entry))
+		aeMode = *entry.data.u8;
+
+	uint8_t flashMode = ANDROID_FLASH_MODE_OFF;
+	if (settings.getEntry(ANDROID_FLASH_MODE, &entry))
+		flashMode = *entry.data.u8;
+
+	if (aeMode == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+		return isStillCapture;
+
+	if (aeMode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH) {
+		const bool dark = autoFlashRequired_;
+		return isStillCapture && dark;
+	}
+
+	if ((aeMode == ANDROID_CONTROL_AE_MODE_ON ||
+	     aeMode == ANDROID_CONTROL_AE_MODE_OFF) &&
+	    flashMode == ANDROID_FLASH_MODE_SINGLE)
+		return true;
+
+	return false;
+}
+
 void CameraDevice::flush()
 {
 	{
@@ -594,6 +625,11 @@ void CameraDevice::flush()
 void CameraDevice::stop()
 {
 	MutexLocker stateLock(stateMutex_);
+
+	if (flashAvailable_) {
+		FlashLed(flashLedPath_).turnOff();
+		cameraTorchOn_ = false;
+	}
 
 	camera_->stop();
 
@@ -1600,12 +1636,24 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 		return false;
 	}
 
-	/* Capture 2 frames (discard frame 0 for AE/AWB settle, keep frame 1) */
+	/* Capture frames for AE/AWB settle, firing flash strobe on the final frames if requested */
 	std::unique_ptr<Request> shotReq;
 	FrameBuffer *capturedBuf = nullptr;
 	uint64_t sensorTs = 0;
 	const int totalShots = bufs.size() >= 2 ? 16 : 1;
+	const bool wantFlash = shouldFireFlash(descriptor->settings_, true);
+	const int strobeStartShot = totalShots >= 4 ? (totalShots - 4) : 0;
+	bool flashStrobeFired = false;
 	for (int shot = 0; shot < totalShots; ++shot) {
+		if (wantFlash && !flashStrobeFired && shot == strobeStartShot) {
+			int fret = FlashLed(flashLedPath_).setFlashStrobe(true);
+			if (fret == 0) {
+				flashStrobeFired = true;
+				FRC_LOGI("full-res flash strobe ON at shot %d/%d", shot, totalShots);
+			} else {
+				FRC_LOGE("full-res flash strobe failed: %s", strerror(-fret));
+			}
+		}
 		shotReq = camera_->createRequest(0);
 		if (!shotReq)
 			break;
@@ -1636,6 +1684,14 @@ bool CameraDevice::captureFullResJpeg(Camera3RequestDescriptor *descriptor,
 		sensorTs = static_cast<uint64_t>(
 			shotReq->metadata().get(controls::SensorTimestamp).value_or(0));
 	}
+
+	if (flashStrobeFired) {
+		FlashLed(flashLedPath_).setFlashStrobe(false);
+		if (cameraTorchOn_)
+			FlashLed(flashLedPath_).setTorch(true);
+		FRC_LOGI("full-res flash strobe OFF");
+	}
+	descriptor->flashFired_ = flashStrobeFired || cameraTorchOn_;
 
 	bool encodedOk = false;
 	if (capturedBuf) {
@@ -1998,6 +2054,52 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 		state_ = State::Running;
 	}
 
+	if (flashAvailable_) {
+		camera_metadata_ro_entry_t fEntry;
+		uint8_t reqAeMode = ANDROID_CONTROL_AE_MODE_ON;
+		if (descriptor->settings_.getEntry(ANDROID_CONTROL_AE_MODE, &fEntry))
+			reqAeMode = *fEntry.data.u8;
+
+		uint8_t reqFlashMode = ANDROID_FLASH_MODE_OFF;
+		if (descriptor->settings_.getEntry(ANDROID_FLASH_MODE, &fEntry))
+			reqFlashMode = *fEntry.data.u8;
+
+		bool wantCameraTorch =
+			(reqAeMode == ANDROID_CONTROL_AE_MODE_ON ||
+			 reqAeMode == ANDROID_CONTROL_AE_MODE_OFF) &&
+			reqFlashMode == ANDROID_FLASH_MODE_TORCH;
+
+		if (wantCameraTorch != cameraTorchOn_) {
+			if (FlashLed(flashLedPath_).setTorch(wantCameraTorch) == 0)
+				cameraTorchOn_ = wantCameraTorch;
+		}
+
+		if (cameraTorchOn_) {
+			descriptor->flashFired_ = true;
+		} else {
+			uint8_t intent = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
+			if (descriptor->settings_.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &fEntry))
+				intent = *fEntry.data.u8;
+			bool isStill =
+				intent == ANDROID_CONTROL_CAPTURE_INTENT_STILL_CAPTURE ||
+				intent == ANDROID_CONTROL_CAPTURE_INTENT_VIDEO_SNAPSHOT;
+			if (!isStill) {
+				for (const auto &b : descriptor->buffers_) {
+					if (b.stream->camera3Stream()->format == HAL_PIXEL_FORMAT_BLOB) {
+						isStill = true;
+						break;
+					}
+				}
+			}
+			if (shouldFireFlash(descriptor->settings_, isStill)) {
+				if (FlashLed(flashLedPath_).setFlashStrobe(true) == 0) {
+					descriptor->flashStrobeActive_ = true;
+					descriptor->flashFired_ = true;
+				}
+			}
+		}
+	}
+
 	Request *request = descriptor->request_.get();
 
 	{
@@ -2073,6 +2175,32 @@ void CameraDevice::processLiveFrame(Request *request)
 		std::lock_guard<std::mutex> lock(afMutex_);
 		aeRegion = aeRegion_;
 		aeValid = aeRegionValid_;
+	}
+
+	/* Sample center 50% mean Y luma for ON_AUTO_FLASH decision. */
+	{
+		uint64_t lumaSum = 0;
+		uint64_t lumaCount = 0;
+		const unsigned int lx0 = width / 4;
+		const unsigned int lx1 = (width * 3) / 4;
+		const unsigned int ly0 = height / 4;
+		const unsigned int ly1 = (height * 3) / 4;
+		for (unsigned int y = ly0; y < ly1; y += 16) {
+			const uint8_t *row = yData + y * stride;
+			for (unsigned int x = lx0; x < lx1; x += 16) {
+				lumaSum += row[x];
+				lumaCount++;
+			}
+		}
+		if (lumaCount > 0) {
+			float meanY = static_cast<float>(lumaSum) / static_cast<float>(lumaCount);
+			std::lock_guard<std::mutex> lock(afMutex_);
+			lastPreviewLuma_ = meanY;
+			if (meanY < 55.0f)
+				autoFlashRequired_ = true;
+			else if (meanY > 75.0f)
+				autoFlashRequired_ = false;
+		}
 	}
 
 	double regionSum = 0.0;
@@ -2267,6 +2395,11 @@ void CameraDevice::requestComplete(Request *request)
 
 	Camera3RequestDescriptor *descriptor =
 		reinterpret_cast<Camera3RequestDescriptor *>(request->cookie());
+
+	if (descriptor->flashStrobeActive_) {
+		FlashLed(flashLedPath_).setFlashStrobe(false);
+		descriptor->flashStrobeActive_ = false;
+	}
 
 	/*
 	 * Prepare the capture result for the Android camera stack.
@@ -2636,7 +2769,18 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor,
 			(uint8_t)ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
 	resultMetadata->addEntry(ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, value);
 
-	value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+	{
+		uint8_t resAeMode = ANDROID_CONTROL_AE_MODE_ON;
+		if (settings.getEntry(ANDROID_CONTROL_AE_MODE, &entry))
+			resAeMode = *entry.data.u8;
+		bool dark = autoFlashRequired_; /* afMutex_ already held by afLock */
+		if (flashAvailable_ &&
+		    (resAeMode == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH ||
+		     (resAeMode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH && dark)))
+			value = ANDROID_CONTROL_AE_STATE_FLASH_REQUIRED;
+		else
+			value = ANDROID_CONTROL_AE_STATE_CONVERGED;
+	}
 	resultMetadata->addEntry(ANDROID_CONTROL_AE_STATE, value);
 
 	value = afMode_;
@@ -2660,6 +2804,8 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor,
 	resultMetadata->addEntry(ANDROID_CONTROL_AWB_STATE, value);
 
 	value = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
+	if (settings.getEntry(ANDROID_CONTROL_CAPTURE_INTENT, &entry))
+		value = *entry.data.u8;
 	resultMetadata->addEntry(ANDROID_CONTROL_CAPTURE_INTENT, value);
 
 	value = ANDROID_CONTROL_EFFECT_MODE_OFF;
@@ -2674,11 +2820,36 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor,
 	value = ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF;
 	resultMetadata->addEntry(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE, value);
 
-	value = ANDROID_FLASH_MODE_OFF;
-	resultMetadata->addEntry(ANDROID_FLASH_MODE, value);
+	if (!flashAvailable_) {
+		value = ANDROID_FLASH_MODE_OFF;
+		resultMetadata->addEntry(ANDROID_FLASH_MODE, value);
+		value = ANDROID_FLASH_STATE_UNAVAILABLE;
+		resultMetadata->addEntry(ANDROID_FLASH_STATE, value);
+	} else {
+		uint8_t resAeMode = ANDROID_CONTROL_AE_MODE_ON;
+		if (settings.getEntry(ANDROID_CONTROL_AE_MODE, &entry))
+			resAeMode = *entry.data.u8;
+		uint8_t reqFlashMode = ANDROID_FLASH_MODE_OFF;
+		if (settings.getEntry(ANDROID_FLASH_MODE, &entry))
+			reqFlashMode = *entry.data.u8;
 
-	value = ANDROID_FLASH_STATE_UNAVAILABLE;
-	resultMetadata->addEntry(ANDROID_FLASH_STATE, value);
+		uint8_t outFlashMode = ANDROID_FLASH_MODE_OFF;
+		uint8_t outFlashState = ANDROID_FLASH_STATE_READY;
+		if (descriptor.flashFired_) {
+			if ((resAeMode == ANDROID_CONTROL_AE_MODE_ON ||
+			     resAeMode == ANDROID_CONTROL_AE_MODE_OFF) &&
+			    reqFlashMode == ANDROID_FLASH_MODE_TORCH)
+				outFlashMode = ANDROID_FLASH_MODE_TORCH;
+			else
+				outFlashMode = ANDROID_FLASH_MODE_SINGLE;
+			outFlashState = ANDROID_FLASH_STATE_FIRED;
+		} else if (resAeMode == ANDROID_CONTROL_AE_MODE_ON ||
+			   resAeMode == ANDROID_CONTROL_AE_MODE_OFF) {
+			outFlashMode = reqFlashMode;
+		}
+		resultMetadata->addEntry(ANDROID_FLASH_MODE, outFlashMode);
+		resultMetadata->addEntry(ANDROID_FLASH_STATE, outFlashState);
+	}
 
 	if (settings.getEntry(ANDROID_LENS_APERTURE, &entry))
 		resultMetadata->addEntry(ANDROID_LENS_APERTURE, entry.data.f, 1);

@@ -973,10 +973,20 @@ int CameraCapabilities::initializeStaticMetadata()
 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES,
 				  aeAvailableAntiBandingModes);
 
+	if (facing_ == CAMERA_FACING_BACK) {
+		std::string path = flashLedPath_.empty() ? FlashLed::defaultPath
+							 : flashLedPath_;
+		flashAvailable_ = FlashLed(path).available();
+	}
+
 	std::vector<uint8_t> aeAvailableModes = {
 		ANDROID_CONTROL_AE_MODE_OFF,
 		ANDROID_CONTROL_AE_MODE_ON,
 	};
+	if (flashAvailable_) {
+		aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
+		aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+	}
 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_MODES,
 				  aeAvailableModes);
 
@@ -1297,12 +1307,6 @@ int CameraCapabilities::initializeStaticMetadata()
 	 * ON_ALWAYS_FLASH. STRENGTH_MAXIMUM_LEVEL = 1 declares "no strength
 	 * control" as required when flash is available.
 	 */
-	if (facing_ == CAMERA_FACING_BACK) {
-		std::string path = flashLedPath_.empty() ? FlashLed::defaultPath
-							 : flashLedPath_;
-		flashAvailable_ = FlashLed(path).available();
-	}
-
 	char flashAvailable = flashAvailable_ ? ANDROID_FLASH_INFO_AVAILABLE_TRUE
 					      : ANDROID_FLASH_INFO_AVAILABLE_FALSE;
 	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,

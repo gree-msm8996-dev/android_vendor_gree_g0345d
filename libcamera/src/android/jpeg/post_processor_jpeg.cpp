@@ -164,7 +164,13 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 	ret = resultMetadata->getEntry(ANDROID_SENSOR_SENSITIVITY, &entry);
 	exif.setISO(ret ? *entry.data.i32 : 100);
 
-	exif.setFlash(Exif::Flash::FlashNotPresent);
+	ret = resultMetadata->getEntry(ANDROID_FLASH_STATE, &entry);
+	if (ret && *entry.data.u8 == ANDROID_FLASH_STATE_FIRED)
+		exif.setFlash(Exif::Flash::Fired);
+	else if (ret && *entry.data.u8 == ANDROID_FLASH_STATE_READY)
+		exif.setFlash(static_cast<Exif::Flash>(0));
+	else
+		exif.setFlash(Exif::Flash::FlashNotPresent);
 	exif.setWhiteBalance(Exif::WhiteBalance::Auto);
 
 	exif.setFocalLength(1.0);
