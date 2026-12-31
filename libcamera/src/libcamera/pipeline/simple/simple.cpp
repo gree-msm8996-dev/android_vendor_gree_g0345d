@@ -346,8 +346,6 @@ public:
 		Size sensorSize;
 		PixelFormat captureFormat;
 		Size captureSize;
-		Size sensorCropSize;
-		uint64_t minFrameDuration;
 		std::vector<PixelFormat> outputFormats;
 		SizeRange outputSizes;
 	};
@@ -737,20 +735,6 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 		return;
 	}
 
-	IPACameraSensorInfo sensorInfo{};
-	Size sensorCropSize = format.size;
-	uint64_t minFrameDuration = 0;
-	if (sensor_->sensorInfo(&sensorInfo) == 0) {
-		if (sensorInfo.analogCrop.width && sensorInfo.analogCrop.height)
-			sensorCropSize = Size(sensorInfo.analogCrop.width,
-					      sensorInfo.analogCrop.height);
-		if (sensorInfo.pixelRate)
-			minFrameDuration =
-				static_cast<uint64_t>(sensorInfo.minFrameLength) *
-				sensorInfo.minLineLength * 1000000ULL /
-				sensorInfo.pixelRate;
-	}
-
 	V4L2VideoDevice::Formats videoFormats = video_->formats(format.code);
 
 	LOG(SimplePipeline, Debug)
@@ -777,8 +761,6 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 		config.sensorSize = size;
 		config.captureFormat = pixelFormat;
 		config.captureSize = format.size;
-		config.sensorCropSize = sensorCropSize;
-		config.minFrameDuration = minFrameDuration;
 
 		if (converter_) {
 			config.outputFormats = converter_->formats(pixelFormat);
@@ -1300,65 +1282,58 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
 	pipeConfig_ = nullptr;
 
-	/*
-	 * Prefer sensor modes that deliver at least 30 fps when any fits. Among
-	 * those, pick the largest pixel-array field of view (analog crop area),
-	 * then the smallest capture resolution, then packed Bayer. This avoids
-	 * the native 1920x1080 IMX362 mode, whose 3840x2160 crop is narrower
-	 * than the 4032x3024 full-array binned 2016x1512@60 mode and made
-	 * 1080p visibly more cropped than 720p/480p while also losing 60 fps.
-	 * For 4K only the 4032x2272@30 16:9 mode fits, while the full-array
-	 * 4032x3024@15 mode is excluded by the 30 fps preference.
-	 */
-	bool haveFastConfig = false;
-	for (const SimpleCameraData::Configuration *cfg : *configs) {
-		const Size &captureSize = cfg->captureSize;
-		const Size &maxOutputSize = cfg->outputSizes.max;
-		if (maxOutputSize.width >= maxProcessedStreamSize.width &&
-		    maxOutputSize.height >= maxProcessedStreamSize.height &&
-		    captureSize.width >= maxRawStreamSize.width &&
-		    captureSize.height >= maxRawStreamSize.height &&
-		    cfg->minFrameDuration > 0 &&
-		    cfg->minFrameDuration <= 34000ULL) {
-			haveFastConfig = true;
-			break;
-		}
-	}
-
-	auto isPacked = [](const SimpleCameraData::Configuration *cfg) {
-		BayerFormat fmt = BayerFormat::fromPixelFormat(cfg->captureFormat);
-		return fmt.isValid() && fmt.packing == BayerFormat::Packing::CSI2;
-	};
 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
 		const Size &captureSize = pipeConfig->captureSize;
 		const Size &maxOutputSize = pipeConfig->outputSizes.max;
-		if (maxOutputSize.width < maxProcessedStreamSize.width ||
-		    maxOutputSize.height < maxProcessedStreamSize.height ||
-		    captureSize.width < maxRawStreamSize.width ||
-		    captureSize.height < maxRawStreamSize.height)
-			continue;
-		if (haveFastConfig && pipeConfig->minFrameDuration > 34000ULL)
-			continue;
-		if (!pipeConfig_) {
-			pipeConfig_ = pipeConfig;
-			continue;
-		}
-		/*
-		 * Pick the smallest sensor mode that covers the streams and meets
-		 * the frame-rate preference. This selects the full-FOV 2x2 binned
-		 * 2016x1512 mode (60 fps) for 1080p instead of the narrower
-		 * 4032x2272 16:9 mode, while 4K still selects 4032x2272 because
-		 * the binned mode is too small.
-		 */
-		if (captureSize < pipeConfig_->captureSize ||
-		    (captureSize <= pipeConfig_->captureSize &&
-		     !isPacked(pipeConfig_) && isPacked(pipeConfig)))
-			pipeConfig_ = pipeConfig;
-	}
+		bool curCfgPacked = false;
+		bool newCfgPacked = false;
 
-	for (const SimpleCameraData::Configuration *cfg : *configs) {
-		if (!maxPipeConfig || maxPipeConfig->captureSize < cfg->captureSize)
-			maxPipeConfig = cfg;
+		if (pipeConfig_) {
+			BayerFormat curBayerFmt = BayerFormat::fromPixelFormat(pipeConfig_->captureFormat);
+			BayerFormat newBayerFmt = BayerFormat::fromPixelFormat(pipeConfig->captureFormat);
+			/* Only compare packed vs unpacked if both formats are Bayer */
+			if (curBayerFmt.isValid() && newBayerFmt.isValid()) {
+				curCfgPacked = curBayerFmt.packing == BayerFormat::Packing::CSI2;
+				newCfgPacked = newBayerFmt.packing == BayerFormat::Packing::CSI2;
+			}
+		}
+
+		if (maxOutputSize.width >= maxProcessedStreamSize.width &&
+		    maxOutputSize.height >= maxProcessedStreamSize.height &&
+		    captureSize.width >= maxRawStreamSize.width &&
+		    captureSize.height >= maxRawStreamSize.height) {
+			/*
+			 * Prefer a sensor mode whose aspect ratio matches the
+			 * requested streams. Modes with a different aspect can
+			 * have a much smaller field of view (for example the
+			 * native 1920x1080 crop on IMX362 covers only the
+			 * centre of the pixel array, while 2016x1512 uses the
+			 * full binned array).
+			 */
+			auto aspectMatches = [](const Size &a, const Size &b) {
+				if (!a.width || !a.height || !b.width || !b.height)
+					return false;
+				int64_t lhs = static_cast<int64_t>(a.width) * b.height;
+				int64_t rhs = static_cast<int64_t>(b.width) * a.height;
+				int64_t diff = lhs > rhs ? lhs - rhs : rhs - lhs;
+				int64_t maxVal = std::max(lhs, rhs);
+				return diff * 100 <= maxVal * 4;
+			};
+			bool newAspect = aspectMatches(captureSize, maxProcessedStreamSize);
+			bool curAspect = pipeConfig_ &&
+					 aspectMatches(pipeConfig_->captureSize,
+						       maxProcessedStreamSize);
+			if (!pipeConfig_ ||
+			    (newAspect && !curAspect) ||
+			    (newAspect == curAspect &&
+			     (captureSize < pipeConfig_->captureSize ||
+			      (captureSize <= pipeConfig_->captureSize &&
+			       !curCfgPacked && newCfgPacked))))
+				pipeConfig_ = pipeConfig;
+		}
+
+		if (!maxPipeConfig || maxPipeConfig->captureSize < captureSize)
+			maxPipeConfig = pipeConfig;
 	}
 
 	/* If no configuration was large enough, select the largest one. */
@@ -1369,9 +1344,7 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		<< "Picked "
 		<< V4L2SubdeviceFormat{ pipeConfig_->code, pipeConfig_->sensorSize, {} }
 		<< " -> " << pipeConfig_->captureSize
-		<< " crop " << pipeConfig_->sensorCropSize
-		<< " dur " << pipeConfig_->minFrameDuration
-		<< " fast " << haveFastConfig
+		<< "-" << pipeConfig_->captureFormat
 		<< " for max processed stream size " << maxProcessedStreamSize
 		<< " and max raw stream size " << maxRawStreamSize;
 
