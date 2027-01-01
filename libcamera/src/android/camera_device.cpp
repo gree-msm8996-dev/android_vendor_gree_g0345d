@@ -833,6 +833,8 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	 */
 	fullResJpegStream_ = nullptr;
 	fullResJpegSize_ = {};
+	previewLetterboxStream_ = nullptr;
+	previewLetterboxContent_ = {};
 	streams_.clear();
 	streams_.reserve(stream_list->num_streams);
 
@@ -1123,6 +1125,54 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		jpegStream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
 
 		streamConfigs[index].streams.push_back({ jpegStream, type });
+	}
+
+	/*
+	 * Photo mode asks for a full-resolution 16:9 (or other aspect ratio)
+	 * JPEG while the only libcamera preview stream remains the sensor's
+	 * full 4:3 frame. The HAL later crops the full-res still capture to the
+	 * JPEG aspect ratio, so show the same framing in the live preview by
+	 * masking the unused sides of the Direct preview buffer to black.
+	 */
+	if (jpegStream && streamConfigs.size() == 1 &&
+	    !streamConfigs[0].streams.empty() &&
+	    streamConfigs[0].streams[0].type == CameraStream::Type::Direct &&
+	    streamConfigs[0].streams[0].stream != jpegStream) {
+		camera3_stream_t *preview = streamConfigs[0].streams[0].stream;
+		const uint32_t pw = preview->width;
+		const uint32_t ph = preview->height;
+		const uint64_t jw = jpegStream->width;
+		const uint64_t jh = jpegStream->height;
+		const uint64_t previewAspect = static_cast<uint64_t>(pw) * jh;
+		const uint64_t jpegAspect = jw * ph;
+
+		Rectangle content(0, 0, pw & ~1u, ph & ~1u);
+		if (previewAspect < jpegAspect) {
+			/* JPEG is wider (e.g. 16:9 vs 4:3 preview): bars top/bottom. */
+			uint32_t contentH = static_cast<uint32_t>(
+				(static_cast<uint64_t>(pw) * jh + jw / 2) / jw) & ~1u;
+			contentH = std::clamp(contentH, 2u, ph & ~1u);
+			uint32_t top = ((ph - contentH) / 2) & ~1u;
+			content = Rectangle(0, top, pw & ~1u, contentH);
+		} else if (previewAspect > jpegAspect) {
+			/* JPEG is narrower (e.g. 1:1 vs 4:3 preview): bars left/right. */
+			uint32_t contentW = static_cast<uint32_t>(
+				(static_cast<uint64_t>(ph) * jw + jh / 2) / jh) & ~1u;
+			contentW = std::clamp(contentW, 2u, pw & ~1u);
+			uint32_t left = ((pw - contentW) / 2) & ~1u;
+			content = Rectangle(left, 0, contentW, ph & ~1u);
+		}
+
+		if (content.x != 0 || content.y != 0 ||
+		    content.width != (pw & ~1u) ||
+		    content.height != (ph & ~1u)) {
+			previewLetterboxStream_ = preview;
+			previewLetterboxContent_ = content;
+			LOG(HAL, Info) << "Photo preview letterbox: " << pw << "x"
+				       << ph << " -> content "
+				       << content.toString()
+				       << " for JPEG " << jw << "x" << jh;
+		}
 	}
 
 	sortCamera3StreamConfigs(streamConfigs, jpegStream);
@@ -2478,6 +2528,61 @@ void CameraDevice::processLiveFrame(Request *request)
 	}
 }
 
+void CameraDevice::applyPreviewLetterbox(
+	Camera3RequestDescriptor::StreamBuffer &buffer)
+{
+	if (!previewLetterboxStream_ ||
+	    buffer.stream->type() != CameraStream::Type::Direct ||
+	    buffer.stream->camera3Stream() != previewLetterboxStream_)
+		return;
+
+	camera3_stream_t *stream = previewLetterboxStream_;
+	const Size size(stream->width, stream->height);
+	CameraBuffer image(buffer.ownedBuffer.get(), formats::NV12, size,
+			   PROT_READ | PROT_WRITE);
+	if (!image.isValid() || image.numPlanes() < 2)
+		return;
+
+	DmaBufAccessGuard guard(buffer.ownedBuffer.get(), DMA_BUF_SYNC_WRITE);
+
+	const uint32_t w = stream->width;
+	const uint32_t h = stream->height;
+	const Rectangle &c = previewLetterboxContent_;
+	uint8_t *yPlane = image.plane(0).data();
+	uint8_t *uvPlane = image.plane(1).data();
+	if (!yPlane || !uvPlane)
+		return;
+
+	const uint32_t yStride = image.stride(0);
+	const uint32_t uvStride = image.stride(1);
+
+	/* Fill the top and bottom bars (Y=16, UV=128 limited-range black). */
+	for (uint32_t y = 0; y < c.y; ++y)
+		memset(yPlane + static_cast<size_t>(y) * yStride, 16, yStride);
+	for (uint32_t y = c.y + c.height; y < h; ++y)
+		memset(yPlane + static_cast<size_t>(y) * yStride, 16, yStride);
+	for (uint32_t y = c.y; y < c.y + c.height; ++y) {
+		uint8_t *row = yPlane + static_cast<size_t>(y) * yStride;
+		if (c.x)
+			memset(row, 16, c.x);
+		if (c.x + c.width < w)
+			memset(row + c.x + c.width, 16, w - c.x - c.width);
+	}
+
+	const uint32_t uvH = h / 2;
+	for (uint32_t y = 0; y < c.y / 2; ++y)
+		memset(uvPlane + static_cast<size_t>(y) * uvStride, 128, uvStride);
+	for (uint32_t y = (c.y + c.height) / 2; y < uvH; ++y)
+		memset(uvPlane + static_cast<size_t>(y) * uvStride, 128, uvStride);
+	for (uint32_t y = c.y / 2; y < (c.y + c.height) / 2; ++y) {
+		uint8_t *row = uvPlane + static_cast<size_t>(y) * uvStride;
+		if (c.x)
+			memset(row, 128, c.x);
+		if (c.x + c.width < w)
+			memset(row + c.x + c.width, 128, w - c.x - c.width);
+	}
+}
+
 void CameraDevice::requestComplete(Request *request)
 {
 	{
@@ -2549,6 +2654,10 @@ void CameraDevice::requestComplete(Request *request)
 	 * \todo The shutter event notification should be sent to the framework
 	 * as soon as possible, earlier than request completion time.
 	 */
+	/* Mask photo-mode preview to the still JPEG aspect ratio (16:9 bars). */
+	for (auto &buffer : descriptor->buffers_)
+		applyPreviewLetterbox(buffer);
+
 	uint64_t sensorTimestamp = static_cast<uint64_t>(request->metadata()
 								 .get(controls::SensorTimestamp)
 								 .value_or(0));

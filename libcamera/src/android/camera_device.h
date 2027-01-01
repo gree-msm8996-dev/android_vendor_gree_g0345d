@@ -119,6 +119,7 @@ private:
 				camera3_capture_request_t *camera3Request);
 	void completeDescriptor(Camera3RequestDescriptor *descriptor)
 		LIBCAMERA_TSA_EXCLUDES(descriptorsMutex_);
+	void applyPreviewLetterbox(Camera3RequestDescriptor::StreamBuffer &buffer);
 	void sendCaptureResults() LIBCAMERA_TSA_REQUIRES(descriptorsMutex_);
 	void setBufferStatus(Camera3RequestDescriptor::StreamBuffer &buffer,
 			     Camera3RequestDescriptor::Status status);
@@ -199,6 +200,11 @@ private:
 	float afFinePositions_[4] = {};
 	unsigned int afFineCount_ = 0;
 	uint32_t liveFrameCount_ = 0;
+
+	/* Photo-mode preview letterbox: mask the live 4:3 preview buffer to the
+	 * still-capture JPEG aspect ratio without touching the JPEG stream. */
+	camera3_stream_t *previewLetterboxStream_ = nullptr;
+	libcamera::Rectangle previewLetterboxContent_;
 
 	/* On-demand full-resolution JPEG shutter capture (bypasses single-stream limit). */
 	camera3_stream_t *fullResJpegStream_ = nullptr;
