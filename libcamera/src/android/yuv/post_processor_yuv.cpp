@@ -703,13 +703,20 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 		const uint64_t srcAspect = static_cast<uint64_t>(srcWidth) * dstHeight;
 		const uint64_t dstAspect = static_cast<uint64_t>(dstWidth) * srcHeight;
 		if (srcAspect > dstAspect) {
-			/* Source is wider: keep full height and center-crop width. */
-			uint32_t cropWidth = static_cast<uint32_t>(
-				(static_cast<uint64_t>(srcHeight) * dstWidth +
-				 dstHeight / 2) / dstHeight) & ~1u;
-			cropWidth = std::clamp(cropWidth, 2u, srcWidth & ~1u);
-			srcOffsetX = ((srcWidth - cropWidth) / 2) & ~1u;
-			srcWidth = cropWidth;
+			/*
+			 * Source is wider than the destination (e.g. the 16:9
+			 * 1080p/4K video stream feeding CameraX's 4:3 preview
+			 * surface). Fit the full source width and letterbox
+			 * top/bottom instead of cropping the sides, so the preview
+			 * keeps the same horizontal field of view as 720p/480p.
+			 */
+			letterbox = true;
+			uint32_t h = static_cast<uint32_t>(
+				(static_cast<uint64_t>(dstWidth) * srcHeight +
+				 srcWidth / 2) / srcWidth) & ~1u;
+			h = std::clamp(h, 2u, dstHeight & ~1u);
+			contentHeight = h;
+			contentTop = ((dstHeight - h) / 2) & ~1u;
 		} else if (srcAspect < dstAspect) {
 			/* Source is narrower: keep full width, center-crop height. */
 			uint32_t cropHeight = static_cast<uint32_t>(
