@@ -9,6 +9,18 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     vendor/gree/g0345d/proprietary/vendor/firmware/libpn548ad_fw.so:$(TARGET_COPY_OUT_VENDOR)/firmware/libpn548ad_fw.so
 
+# Goodix fingerprint TEE application (extracted from stock G0345D system.img).
+PRODUCT_COPY_FILES += \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b00:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b00 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b01:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b01 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b02:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b02 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b03:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b03 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b04:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b04 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b05:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b05 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.b06:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.b06 \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.flist:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.flist \
+    vendor/gree/g0345d/proprietary/vendor/etc/firmware/goodixfp.mdt:$(TARGET_COPY_OUT_VENDOR)/etc/firmware/goodixfp.mdt
+
 # Goodix fingerprint / QSEECom prebuilt modules (see Android.bp).
 PRODUCT_PACKAGES += \
     g0345d_bin_qseecomd \
@@ -29,4 +41,5 @@ PRODUCT_PACKAGES += \
     g0345d_lib_libGPreqcancel_so \
     g0345d_lib_libGPreqcancel_svc_so \
     g0345d_lib_libdiag_so \
-    g0345d_lib_libtime_genoff_so
+    g0345d_lib_libtime_genoff_so \
+    libstdc++_vendor
